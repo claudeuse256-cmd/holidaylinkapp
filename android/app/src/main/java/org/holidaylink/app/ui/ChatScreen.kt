@@ -2952,15 +2952,12 @@ private fun ChatComposer(
                     Modifier.size(48.dp).clip(androidx.compose.foundation.shape.CircleShape)
                         .background(MaterialTheme.colorScheme.primary)
                         .pointerInput(Unit) {
-                            detectTapGestures(
-                                onLongPress = {
-                                    haptics.longPress()
-                                    onHoldRecording()
+                            var longPressed = false; detectTapGestures(onLongPress = { longPressed = true; haptics.longPress(); onHoldRecording()
                                 },
                                 onPress = {
-                                    val released = tryAwaitRelease()
+                                    longPressed = false; val released = tryAwaitRelease()
                                     if (released) {
-                                        if (holding) {
+                                        if (longPressed) {
                                             haptics.confirm()
                                             onReleaseHold()
                                         } else {
