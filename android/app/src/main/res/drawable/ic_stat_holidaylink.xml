@@ -1,0 +1,50 @@
+<?xml version="1.0" encoding="utf-8"?>
+<!--
+  Status-bar icon for notifications: a one-colour silhouette of the HolidayLink logo
+  (two linked arches, the band with the speech bubble cut out of it, and the graduation cap).
+
+  The system only keeps the alpha channel of this drawable and tints it, so the logo's
+  gradients cannot be used here; this is the logo reduced to its shape. The full-colour logo
+  is still shown as the large icon (see Notifier.logo) and as the app icon.
+-->
+<vector xmlns:android="http://schemas.android.com/apk/res/android"
+    android:width="24dp"
+    android:height="24dp"
+    android:viewportWidth="108"
+    android:viewportHeight="108">
+
+    <!-- Left arch. -->
+    <path
+        android:pathData="M37,20H29a12,12 0 0 0 -12,12V76a12,12 0 0 0 12,12H37"
+        android:strokeColor="#FFFFFFFF"
+        android:strokeWidth="10"
+        android:strokeLineCap="round"
+        android:strokeLineJoin="round" />
+
+    <!-- Right arch. -->
+    <path
+        android:pathData="M71,20H79a12,12 0 0 1 12,12V76a12,12 0 0 1 -12,12H71"
+        android:strokeColor="#FFFFFFFF"
+        android:strokeWidth="10"
+        android:strokeLineCap="round"
+        android:strokeLineJoin="round" />
+
+    <!-- Band, with the speech bubble cut out of it (even-odd hole). -->
+    <path
+        android:fillColor="#FFFFFFFF"
+        android:fillType="evenOdd"
+        android:pathData="M26,50H82A9,9 0 0 1 82,68H26A9,9 0 0 1 26,50Z M46.5,59a7.5,7.5 0 1,0 15,0a7.5,7.5 0 1,0 -15,0Z" />
+
+    <!-- The three dots inside the bubble. -->
+    <path
+        android:fillColor="#FFFFFFFF"
+        android:pathData="M47.4,59a1.6,1.6 0 1,0 3.2,0a1.6,1.6 0 1,0 -3.2,0Z M52.4,59a1.6,1.6 0 1,0 3.2,0a1.6,1.6 0 1,0 -3.2,0Z M57.4,59a1.6,1.6 0 1,0 3.2,0a1.6,1.6 0 1,0 -3.2,0Z" />
+
+    <!-- Graduation cap: board and crown. -->
+    <path
+        android:fillColor="#FFFFFFFF"
+        android:pathData="M54,22L74,31L54,40L34,31Z" />
+    <path
+        android:fillColor="#FFFFFFFF"
+        android:pathData="M43,36v8q11,6 22,0v-8z" />
+</vector>
