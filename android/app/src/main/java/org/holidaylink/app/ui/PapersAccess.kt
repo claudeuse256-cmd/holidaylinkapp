@@ -2,6 +2,7 @@ package org.holidaylink.app.ui
 
 import android.content.Context
 import android.content.Intent
+import android.net.Uri
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.withContext
 import okhttp3.MediaType.Companion.toMediaType
@@ -137,7 +138,7 @@ object PapersAccessApi {
 
 fun openCheckoutUrl(context: Context, url: String): Boolean {
     return runCatching {
-        val intent = Intent(Intent.ACTION_VIEW, androidx.core.net.toUri(url))
+        val intent = Intent(Intent.ACTION_VIEW, Uri.parse(url))
             .addFlags(Intent.FLAG_ACTIVITY_NEW_TASK)
         context.startActivity(intent)
         true

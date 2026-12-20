@@ -927,9 +927,9 @@ fun ChatScreen(
 
     val blockedPeerId = peerUser?.id?.takeIf { it.isNotBlank() }
     val isBlocked = blockedPeerId != null && AppSettings.isUserBlocked(blockedPeerId)
-    val officialPeerId = (peerUser?.id ?: chat.peerId ?: "").trim()
+    val officialPeerId = (peerUser?.id ?: chat.peer?.id ?: "").trim()
     val officialPeerUsername = (peerUser?.username ?: chat.peer?.username ?: "").trim().lowercase()
-    val isOfficialNoReply = !chat.isGroup && (
+    val isOfficialNoReply = (chat.kind == "direct") && (
         officialPeerId == "official_holidaylink" ||
         officialPeerId == "official_holidaylink-developers" ||
         officialPeerUsername == "holidaylink" ||
