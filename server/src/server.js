@@ -16,6 +16,7 @@ import { approvedRelease, mountReleases } from './releases.js';
 import { mountLinks } from './links.js';
 import { mountPreview } from './preview.js';
 import { mountDiscover } from './discover.js';
+import { mountPapers } from './papers.js';
 
 /**
  * HolidayLink OTP service (v3).
@@ -1119,99 +1120,24 @@ app.post('/account/revoke', async (req, res) => {
   res.json({ ok: true });
 });
 
-// ---------------------------------------------------------------- in-app updates
+// ---------------------------------------------------------------- in-app updates (admin-selected release only)
 
-/**
- * GitHub Actions publishes each successful main-branch build as a release (tag v<code>).
- * The repository is private, so the phone cannot call GitHub itself. These two routes use
- * the server's GITHUB_TOKEN and expose only the small feed + the APK bytes the app needs.
- */
-const GITHUB_REPO = String(process.env.GITHUB_REPO || 'claudeuse256-cmd/holidaylinkapp').trim();
-const GITHUB_TOKEN = String(process.env.GITHUB_TOKEN || '').trim();
-let releaseCache = { at: 0, data: null };
-
-async function latestGithubRelease() {
-  if (!GITHUB_TOKEN) throw new Error('GITHUB_TOKEN is not configured');
-  if (releaseCache.data && Date.now() - releaseCache.at < 60_000) return releaseCache.data;
-  const response = await fetch(`https://api.github.com/repos/${GITHUB_REPO}/releases/latest`, {
-    headers: {
-      Authorization: `Bearer ${GITHUB_TOKEN}`,
-      Accept: 'application/vnd.github+json',
-      'User-Agent': 'HolidayLink-Server'
-    }
-  });
-  if (!response.ok) throw new Error(`GitHub release lookup failed (${response.status})`);
-  const release = await response.json();
-  releaseCache = { at: Date.now(), data: release };
-  return release;
-}
-
-function releaseCode(release) {
-  const match = String(release.tag_name || '').match(/\d+/);
-  return match ? Number(match[0]) : 0;
-}
-
-function releaseApk(release) {
-  return (release.assets || []).find((asset) => /\.apk$/i.test(String(asset.name || ''))) || null;
-}
-
-/** GET /app/latest - the JSON feed consumed by AppUpdater. */
+/** GET /app/latest - the JSON feed consumed by AppUpdater. Only the admin-pointed release. */
 app.get('/app/latest', async (_req, res) => {
   try {
-    const approved = await approvedRelease(db);
-    if (approved) return res.json(approved);
-    if (String(process.env.RELEASES_REQUIRE_APPROVAL || '').toLowerCase() === 'true') return res.status(404).json({ error: 'NO_APK' });
-    const release = await latestGithubRelease();
-    const code = releaseCode(release);
-    const asset = releaseApk(release);
-    if (!code || !asset) return res.status(404).json({ error: 'NO_APK' });
+    const selected = await approvedRelease(db);
+    if (!selected) return res.status(404).json({ error: 'NO_RELEASE', message: 'No active release selected by admin.' });
     res.json({
-      versionName: String(release.name || release.tag_name || `v${code}`),
-      code,
-      url: `/app/download/${code}`,
-      notes: String(release.body || ''),
-      publishedAt: String(release.published_at || '')
+      versionName: selected.versionName,
+      code: selected.code,
+      url: selected.url,
+      notes: selected.notes || '',
+      publishedAt: selected.publishedAt || '',
+      mandatory: selected.mandatory === true
     });
   } catch (err) {
     console.error('[app/latest]', err.message);
     res.status(503).json({ error: 'UPDATE_UNAVAILABLE', message: err.message });
-  }
-});
-
-/** GET /app/download/:code - streams the APK from the latest GitHub release. */
-app.get('/app/download/:code', async (req, res) => {
-  try {
-    const release = await latestGithubRelease();
-    const code = releaseCode(release);
-    const requested = Number(req.params.code || 0);
-    if (!code || (requested && requested !== code)) {
-      return res.status(404).json({ error: 'VERSION_NOT_FOUND' });
-    }
-    const asset = releaseApk(release);
-    if (!asset) return res.status(404).json({ error: 'NO_APK' });
-
-    const upstream = await fetch(`https://api.github.com/repos/${GITHUB_REPO}/releases/assets/${asset.id}`, {
-      headers: {
-        Authorization: `Bearer ${GITHUB_TOKEN}`,
-        Accept: 'application/octet-stream',
-        'User-Agent': 'HolidayLink-Server'
-      },
-      redirect: 'manual'
-    });
-    if (upstream.status >= 300 && upstream.status < 400) {
-      const location = upstream.headers.get('location');
-      if (location) return res.redirect(302, location);
-    }
-    if (!upstream.ok) throw new Error(`GitHub asset download failed (${upstream.status})`);
-    res.setHeader('Content-Type', 'application/vnd.android.package-archive');
-    res.setHeader('Content-Disposition', `attachment; filename="${String(asset.name || 'holidaylink.apk').replace(/"/g, '')}"`);
-    const length = upstream.headers.get('content-length');
-    if (length) res.setHeader('Content-Length', length);
-    Readable.fromWeb(upstream.body).pipe(res);
-  } catch (err) {
-    console.error('[app/download]', err.message);
-    if (!res.headersSent) res.status(503).json({ error: 'DOWNLOAD_UNAVAILABLE', message: err.message });
-    else res.destroy(err);
   }
 });
 
@@ -1324,12 +1250,47 @@ async function dispatchDueScheduledMessages() {
 }
 const adminApi = mountAdmin(app, { admin, db, pushToUser, normalizePhone });
 mountAdminApi(app);
-mountReleases(app, { db });
+mountReleases(app, { db, guard: adminApi.guard });
+mountPapers(app, { db, guard: adminApi.guard });
 mountLinks(app, { admin, db, verifyBearer });
 mountPreview(app, { verifyBearer });
 mountDiscover(app, { admin, db, verifyBearer });
 mountBots(app, { admin, db, pushToUser, adminGuard: adminApi.guard, verifyBearer, normalizePhone });
 setInterval(dispatchDueScheduledMessages, 10000).unref();
+
+// ---------------------------------------------------------------- public link previews (for web share pages / deep links)
+app.get('/link-preview/user/:id', async (req, res) => {
+  try {
+    const id = String(req.params.id || '').trim();
+    if (!id) return res.status(400).json({ error: 'INVALID' });
+    let snap = await db().collection('users').doc(id).get();
+    if (!snap.exists) {
+      const q = await db().collection('users').where('username', '==', id.toLowerCase()).limit(1).get();
+      snap = q.docs[0] || snap;
+    }
+    if (!snap.exists) return res.status(404).json({ error: 'NOT_FOUND' });
+    const d = snap.data() || {};
+    if (d.banned === true) return res.status(404).json({ error: 'NOT_FOUND' });
+    res.json({ id: snap.id, name: String(d.name || d.displayName || 'HolidayLink user'), username: String(d.username || ''), about: String(d.about || d.bio || ''), photo: String(d.profilePic || d.photo || '') });
+  } catch (e) { res.status(500).json({ error: 'FAILED' }); }
+});
+
+app.get('/link-preview/group/:id', async (req, res) => {
+  try {
+    const id = String(req.params.id || '').trim();
+    if (!id) return res.status(400).json({ error: 'INVALID' });
+    let snap = await db().collection('chats').doc(id).get();
+    if (!snap.exists) {
+      const q = await db().collection('chats').where('inviteCode', '==', id).limit(1).get();
+      snap = q.docs[0] || snap;
+    }
+    if (!snap.exists) return res.status(404).json({ error: 'NOT_FOUND' });
+    const d = snap.data() || {};
+    if (d.isGroup !== true) return res.status(404).json({ error: 'NOT_FOUND' });
+    const users = Array.isArray(d.users) ? d.users : [];
+    res.json({ id: snap.id, name: String(d.groupName || d.name || 'HolidayLink group'), about: String(d.groupDescription || d.description || ''), photo: String(d.groupPhoto || d.photo || ''), memberCount: users.length, inviteCode: String(d.inviteCode || '') });
+  } catch (e) { res.status(500).json({ error: 'FAILED' }); }
+});
 
 app.listen(PORT, '0.0.0.0', () => {
   console.log(`HolidayLink OTP service listening on 0.0.0.0:${PORT}`);

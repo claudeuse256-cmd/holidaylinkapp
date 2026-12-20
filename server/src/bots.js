@@ -321,7 +321,7 @@ export function mountBots(app, { admin, db, pushToUser, adminGuard, verifyBearer
     if (!admin.apps.length) return;
     const bf = users().doc(BF), ex = await bf.get(); const t = ex.exists ? ex.get('createdAt') : now();
     await bf.set({ name: 'HolidayLink Bots', username: 'botfather', bio: 'Create and manage your bots.', about: 'Create and manage your bots.', isBot: true, official: true, verified: true, verifiedType: 'official', online: false, commands: [['newbot', 'Create a new bot'], ['mybots', 'List your bots'], ['help', 'Show all commands'], ['cancel', 'Cancel the current action']].map(([command, description]) => ({ command, description })), ...(ex.exists ? {} : { createdAt: t }) }, { merge: true });
-    await users().doc(DEV).set({ name: 'HolidayLink Developers', username: 'holidaylink_developers', bio: 'Official HolidayLink developer program', about: 'Official HolidayLink developer program', official: true, verified: true, verifiedType: 'official', online: false }, { merge: true });
+    await users().doc(DEV).set({ name: 'HolidayLink Developers', username: 'holidaylink_developers', bio: 'Official HolidayLink developer program', about: 'Official HolidayLink developer program', official: true, verified: true, verifiedType: 'official', replyMode: 'none', online: false }, { merge: true });
     attach(BF, t.toMillis(), father);
     (await bots().limit(1000).get()).docs.filter((d) => !d.get('suspended')).forEach(attachBot);
     console.log('[bots] BotFather ready');

@@ -123,6 +123,7 @@ import org.holidaylink.app.net.Api
 import org.holidaylink.app.net.ApiException
 import org.holidaylink.app.net.AccountSession
 import org.holidaylink.app.net.AnnouncementNotifier
+import org.holidaylink.app.net.LinkRouter
 import org.holidaylink.app.net.safeTimestamp
 import org.holidaylink.app.net.awaitOrNull
 import kotlinx.coroutines.tasks.await
@@ -199,9 +200,20 @@ class MainActivity : FragmentActivity() {
         // A crash report from a previous run no longer replaces the app: crashes are still
         // recorded privately (see CrashGuard) for support, but they never block opening.
         NotificationRouter.consume(intent)
-        org.holidaylink.app.net.LinkRouter.handle(this, intent) { id -> NotificationRouter.consume(android.content.Intent().putExtra("chatId", id)) }
+        routeIncomingLink(intent)
         org.holidaylink.app.ui.IncomingShare.consume(intent)
         setContent { HolidayLinkApp(this) }
+    }
+
+    /** Parse a holidaylink.org app link; chat targets reuse the notification router. */
+    private fun routeIncomingLink(intent: android.content.Intent?) {
+        LinkRouter.handle(
+            this,
+            intent,
+            onChat = { NotificationRouter.open(it) },
+            onUser = { DeepLinkRouter.openUser(it) },
+            onError = { Toast.makeText(this, it, Toast.LENGTH_LONG).show() }
+        )
     }
 
     override fun onStart() {
@@ -225,7 +237,7 @@ class MainActivity : FragmentActivity() {
         super.onNewIntent(intent)
         setIntent(intent)
         NotificationRouter.consume(intent)
-        org.holidaylink.app.net.LinkRouter.handle(this, intent) { id -> NotificationRouter.consume(android.content.Intent().putExtra("chatId", id)) }
+        routeIncomingLink(intent)
         org.holidaylink.app.ui.IncomingShare.consume(intent)
     }
 }
@@ -255,6 +267,16 @@ private object NotificationRouter {
     fun open(chatId: String) {
         pendingChatId = chatId
     }
+}
+
+/** Carries a /u/<id> link target into the Compose tree (chat links use NotificationRouter). */
+private object DeepLinkRouter {
+    var pendingUser by mutableStateOf<User?>(null)
+        private set
+
+    fun openUser(user: User) { pendingUser = user }
+
+    fun clear() { pendingUser = null }
 }
 
 // ---------------------------------------------------------------- destinations
@@ -784,6 +806,26 @@ private fun SignedInApp(
             openConversationById(notifiedChatId)
             NotificationRouter.clear()
         }
+    }
+
+    // A /u/<id> link arrives with its user already resolved: open that existing profile screen.
+    val deepLinkUser = DeepLinkRouter.pendingUser
+    LaunchedEffect(deepLinkUser) {
+        if (deepLinkUser != null) {
+            stack.add(Destination.PersonProfile(deepLinkUser))
+            DeepLinkRouter.clear()
+        }
+    }
+
+    // "Open in app" tapped before sign-in (e.g. right after installing): the URL was kept in
+    // SharedPreferences, so finish that navigation on the first authenticated launch.
+    LaunchedEffect(Unit) {
+        LinkRouter.consumePending(
+            context,
+            onChat = { NotificationRouter.open(it) },
+            onUser = { DeepLinkRouter.openUser(it) },
+            onError = { Toast.makeText(context, it, Toast.LENGTH_LONG).show() }
+        )
     }
 
     BackHandler(enabled = stack.size > 1) { pop() }

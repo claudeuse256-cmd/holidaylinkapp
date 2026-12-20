@@ -98,6 +98,7 @@
                 <category android:name="android.intent.category.BROWSABLE" />
                 <data android:scheme="https" android:host="holidaylink.org" android:pathPrefix="/g/" />
                 <data android:scheme="https" android:host="holidaylink.org" android:pathPrefix="/u/" />
+                <data android:scheme="https" android:host="holidaylink.org" android:pathPrefix="/invite/" />
             </intent-filter>
 
             <!-- "Share" from other apps (gallery, files, TikTok, a browser...) into HolidayLink. -->

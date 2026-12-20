@@ -29,6 +29,8 @@ import androidx.compose.material.icons.filled.Event
 import androidx.compose.material.icons.filled.Favorite
 import androidx.compose.material.icons.filled.FavoriteBorder
 import androidx.compose.material.icons.filled.Leaderboard
+import androidx.compose.material.icons.filled.Lock
+import androidx.compose.material.icons.filled.LockOpen
 import androidx.compose.material.icons.filled.Newspaper
 import androidx.compose.material.icons.filled.PlayArrow
 import androidx.compose.material.icons.filled.Share
@@ -54,6 +56,7 @@ import androidx.compose.material3.Text
 import androidx.compose.material3.TextButton
 import androidx.compose.material3.TopAppBar
 import androidx.compose.runtime.Composable
+import androidx.compose.runtime.DisposableEffect
 import androidx.compose.runtime.LaunchedEffect
 import androidx.compose.runtime.getValue
 import androidx.compose.runtime.mutableIntStateOf
@@ -65,9 +68,12 @@ import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.draw.clip
 import androidx.compose.ui.platform.LocalContext
+import androidx.compose.ui.platform.LocalLifecycleOwner
 import androidx.compose.ui.text.font.FontWeight
 import androidx.compose.ui.text.style.TextOverflow
 import androidx.compose.ui.unit.dp
+import androidx.lifecycle.Lifecycle
+import androidx.lifecycle.LifecycleEventObserver
 import com.google.firebase.Timestamp
 import kotlinx.coroutines.delay
 import kotlinx.coroutines.launch
@@ -641,6 +647,10 @@ private fun QuizPlayDialog(
 @Composable
 fun PapersScreen(api: Api, onBack: () -> Unit) {
     val context = LocalContext.current
+    val scope = rememberCoroutineScope()
+    val lifecycleOwner = LocalLifecycleOwner.current
+    val uid = FirebaseBackend.uid.orEmpty()
+
     var papers by remember { mutableStateOf<List<Map<String, Any?>>>(emptyList()) }
     var ids by remember { mutableStateOf<List<String>>(emptyList()) }
     var loading by remember { mutableStateOf(true) }
@@ -649,6 +659,111 @@ fun PapersScreen(api: Api, onBack: () -> Unit) {
     var cat by remember { mutableStateOf("all") }
     var search by remember { mutableStateOf("") }
     var viewing by remember { mutableStateOf<Triple<String, String, String>?>(null) }
+
+    var access by remember { mutableStateOf<PapersAccessState?>(null) }
+    var accessLoading by remember { mutableStateOf(false) }
+    var accessError by remember { mutableStateOf("") }
+    var paymentBusy by remember { mutableStateOf(false) }
+    var paymentMessage by remember { mutableStateOf("") }
+    var pendingReference by remember { mutableStateOf("") }
+    var pendingPaymentLabel by remember { mutableStateOf("") }
+    var verifyDialogOpen by remember { mutableStateOf(false) }
+
+    fun paperPriceOf(p: Map<String, Any?>): Long {
+        val raw = p["paperPrice"] ?: p["price"] ?: return 0L
+        return when (raw) {
+            is Number -> raw.toLong()
+            is String -> raw.trim().toLongOrNull() ?: 0L
+            else -> 0L
+        }
+    }
+
+    fun refreshAccess(showLoading: Boolean = false) {
+        if (uid.isBlank()) {
+            access = null
+            accessError = ""
+            return
+        }
+        if (showLoading) accessLoading = true
+        scope.launch {
+            val res = PapersAccessApi.fetchAccess(context, uid)
+            accessLoading = false
+            res.onSuccess {
+                access = it
+                accessError = ""
+            }.onFailure {
+                accessError = it.message ?: "Couldn't check access. Check your internet."
+            }
+        }
+    }
+
+    LaunchedEffect(uid) { refreshAccess(showLoading = true) }
+
+    DisposableEffect(lifecycleOwner, uid) {
+        val observer = LifecycleEventObserver { _, event ->
+            if (event == Lifecycle.Event.ON_RESUME) refreshAccess(showLoading = false)
+        }
+        lifecycleOwner.lifecycle.addObserver(observer)
+        onDispose { lifecycleOwner.lifecycle.removeObserver(observer) }
+    }
+
+    fun startPaymentFor(paperId: String?, label: String) {
+        if (uid.isBlank()) {
+            paymentMessage = "Sign in to unlock papers."
+            return
+        }
+        if (paymentBusy) return
+        paymentBusy = true
+        paymentMessage = ""
+        scope.launch {
+            val res = PapersAccessApi.startPayment(context, uid, paperId, access?.billingPhone)
+            paymentBusy = false
+            res.onSuccess { started ->
+                pendingReference = started.reference
+                pendingPaymentLabel = buildString {
+                    append(label)
+                    if (started.amount > 0) append(" (${started.currency} ${started.amount})")
+                }
+                val opened = openCheckoutUrl(context, started.checkoutUrl)
+                if (!opened) {
+                    paymentMessage = "Couldn't open PesaJet checkout. Please try again."
+                } else {
+                    paymentMessage = "Checkout opened. Complete payment, then tap Verify."
+                }
+                verifyDialogOpen = started.reference.isNotBlank()
+            }.onFailure {
+                paymentMessage = it.message ?: "Couldn't start payment. Check your internet."
+            }
+        }
+    }
+
+    fun verifyPendingPayment() {
+        val ref = pendingReference.trim()
+        if (ref.isBlank()) {
+            paymentMessage = "No payment reference to verify yet."
+            return
+        }
+        if (paymentBusy) return
+        paymentBusy = true
+        paymentMessage = ""
+        scope.launch {
+            val res = PapersAccessApi.verifyPayment(context, ref)
+            paymentBusy = false
+            res.onSuccess { v ->
+                if (v.paid) {
+                    paymentMessage = "Payment confirmed. Access unlocked."
+                    verifyDialogOpen = false
+                    pendingReference = ""
+                    refreshAccess(showLoading = true)
+                } else {
+                    paymentMessage = "Payment not confirmed yet (status: ${v.status.ifBlank { "pending" }}). If you paid, wait a moment and tap Verify again."
+                    refreshAccess(showLoading = false)
+                }
+            }.onFailure {
+                paymentMessage = it.message ?: "Couldn't verify payment. Check your internet."
+            }
+        }
+    }
 
     LaunchedEffect(tab) {
         loading = papers.isEmpty()
@@ -691,6 +806,44 @@ fun PapersScreen(api: Api, onBack: () -> Unit) {
         return
     }
 
+    val pageAccessActive = access?.pageAccess == true
+    val pageAccessPriceHint = papers.firstNotNullOfOrNull { p ->
+        val raw = p["pageAccessPrice"] ?: return@firstNotNullOfOrNull null
+        val v = when (raw) {
+            is Number -> raw.toLong()
+            is String -> raw.trim().toLongOrNull()
+            else -> null
+        }
+        v?.takeIf { it > 0 }
+    }
+
+    if (verifyDialogOpen) {
+        AlertDialog(
+            onDismissRequest = { verifyDialogOpen = false },
+            title = { Text("Verify payment") },
+            text = {
+                Column(verticalArrangement = Arrangement.spacedBy(8.dp)) {
+                    Text(
+                        if (pendingPaymentLabel.isNotBlank()) pendingPaymentLabel else "PesaJet payment",
+                        fontWeight = FontWeight.Bold
+                    )
+                    Text("After paying in PesaJet, tap Verify to confirm your access.")
+                    if (paymentMessage.isNotBlank()) {
+                        Text(paymentMessage, color = MaterialTheme.colorScheme.onSurfaceVariant, style = MaterialTheme.typography.bodySmall)
+                    }
+                }
+            },
+            confirmButton = {
+                TextButton(onClick = { verifyPendingPayment() }, enabled = !paymentBusy) {
+                    Text(if (paymentBusy) "Checking..." else "Verify")
+                }
+            },
+            dismissButton = {
+                TextButton(onClick = { verifyDialogOpen = false }, enabled = !paymentBusy) { Text(tr("Close")) }
+            }
+        )
+    }
+
     Scaffold(
         containerColor = androidx.compose.ui.graphics.Color.Transparent,
         topBar = {
@@ -704,6 +857,73 @@ fun PapersScreen(api: Api, onBack: () -> Unit) {
                 FilterChip(selected = tab == "papers", onClick = { tab = "papers"; papers = emptyList() }, label = { Text("Papers") })
                 FilterChip(selected = tab == "guides", onClick = { tab = "guides"; papers = emptyList() }, label = { Text("Guides") })
             }
+
+            if (tab == "papers" && !pageAccessActive) {
+                Column(
+                    Modifier.fillMaxWidth().padding(horizontal = 16.dp, vertical = 4.dp)
+                        .clip(RoundedCornerShape(16.dp))
+                        .background(MaterialTheme.colorScheme.secondaryContainer)
+                        .padding(14.dp),
+                    verticalArrangement = Arrangement.spacedBy(8.dp)
+                ) {
+                    Row(verticalAlignment = Alignment.CenterVertically) {
+                        Icon(Icons.Default.Lock, null, tint = MaterialTheme.colorScheme.onSecondaryContainer)
+                        Spacer(Modifier.width(8.dp))
+                        Column(Modifier.weight(1f)) {
+                            Text("Unlock all papers", fontWeight = FontWeight.Bold, color = MaterialTheme.colorScheme.onSecondaryContainer)
+                            Text(
+                                if (pageAccessPriceHint != null) "Get full past papers access (UGX $pageAccessPriceHint)."
+                                else "Get full past papers access with one payment.",
+                                style = MaterialTheme.typography.bodySmall,
+                                color = MaterialTheme.colorScheme.onSecondaryContainer
+                            )
+                        }
+                    }
+                    if (uid.isBlank()) {
+                        Text("Sign in to unlock paid papers.", style = MaterialTheme.typography.bodySmall, color = MaterialTheme.colorScheme.onSecondaryContainer)
+                    } else {
+                        Row(horizontalArrangement = Arrangement.spacedBy(8.dp), verticalAlignment = Alignment.CenterVertically) {
+                            Button(
+                                onClick = { startPaymentFor(null, "Unlock all papers") },
+                                enabled = !paymentBusy
+                            ) {
+                                Text(if (paymentBusy && pendingPaymentLabel.contains("all papers", true)) "Please wait..." else "Unlock all papers with PesaJet")
+                            }
+                            if (pendingReference.isNotBlank()) {
+                                OutlinedButton(onClick = { verifyDialogOpen = true }, enabled = !paymentBusy) { Text("Verify") }
+                            }
+                        }
+                    }
+                    if (accessLoading) {
+                        Text("Checking access...", style = MaterialTheme.typography.labelSmall, color = MaterialTheme.colorScheme.onSecondaryContainer)
+                    }
+                    if (accessError.isNotBlank()) {
+                        Text(accessError, style = MaterialTheme.typography.bodySmall, color = MaterialTheme.colorScheme.error)
+                    }
+                }
+            } else if (tab == "papers" && pageAccessActive) {
+                Row(
+                    Modifier.fillMaxWidth().padding(horizontal = 16.dp, vertical = 4.dp)
+                        .clip(RoundedCornerShape(12.dp))
+                        .background(MaterialTheme.colorScheme.primaryContainer)
+                        .padding(horizontal = 12.dp, vertical = 10.dp),
+                    verticalAlignment = Alignment.CenterVertically
+                ) {
+                    Icon(Icons.Default.LockOpen, null, tint = MaterialTheme.colorScheme.onPrimaryContainer)
+                    Spacer(Modifier.width(8.dp))
+                    Text("All papers unlocked", style = MaterialTheme.typography.bodySmall, color = MaterialTheme.colorScheme.onPrimaryContainer)
+                }
+            }
+
+            if (paymentMessage.isNotBlank() && !verifyDialogOpen) {
+                Text(
+                    paymentMessage,
+                    modifier = Modifier.padding(horizontal = 16.dp, vertical = 4.dp),
+                    style = MaterialTheme.typography.bodySmall,
+                    color = MaterialTheme.colorScheme.onSurfaceVariant
+                )
+            }
+
             OutlinedTextField(
                 value = search,
                 onValueChange = { search = it },
@@ -739,6 +959,7 @@ fun PapersScreen(api: Api, onBack: () -> Unit) {
                     if (shown.isEmpty()) item { Text("Nothing in this category yet.", color = MaterialTheme.colorScheme.onSurfaceVariant) }
                     items(shown, key = { ids[it] }) { i ->
                         val p = papers[i]
+                        val paperId = ids[i]
                         val title = (p["title"] as? String).orEmpty().ifBlank { "Untitled" }
                         val meta = listOfNotNull(
                             p["subject"] as? String, p["class"] as? String,
@@ -747,37 +968,73 @@ fun PapersScreen(api: Api, onBack: () -> Unit) {
                         ).joinToString(" • ")
                         val url = (p["fileUrl"] as? String ?: p["url"] as? String ?: p["driveUrl"] as? String).orEmpty()
                         val fileType = (p["fileType"] as? String).orEmpty()
+                        val price = if (tab == "papers") paperPriceOf(p) else 0L
+                        val locked = tab == "papers" && price > 0 && access?.hasAccess(paperId) != true
+                        val canOpen = url.isNotBlank() && !locked
                         Row(
                             Modifier.fillMaxWidth().clip(RoundedCornerShape(16.dp))
                                 .background(MaterialTheme.colorScheme.surfaceContainerHigh)
                                 .padding(14.dp),
                             verticalAlignment = Alignment.CenterVertically
                         ) {
-                            Icon(Icons.Default.Description, null, tint = MaterialTheme.colorScheme.primary, modifier = Modifier.size(28.dp))
+                            Icon(
+                                if (locked) Icons.Default.Lock else Icons.Default.Description,
+                                null,
+                                tint = if (locked) MaterialTheme.colorScheme.tertiary else MaterialTheme.colorScheme.primary,
+                                modifier = Modifier.size(28.dp)
+                            )
                             Spacer(Modifier.width(12.dp))
                             Column(Modifier.weight(1f)) {
                                 Text(title, fontWeight = FontWeight.Bold, maxLines = 2, overflow = TextOverflow.Ellipsis)
                                 if (meta.isNotBlank()) Text(meta, style = MaterialTheme.typography.bodySmall, color = MaterialTheme.colorScheme.onSurfaceVariant)
-                                if (fileType.isNotBlank()) Text(fileType.uppercase(), style = MaterialTheme.typography.labelSmall, color = MaterialTheme.colorScheme.primary)
+                                Row(horizontalArrangement = Arrangement.spacedBy(8.dp)) {
+                                    if (fileType.isNotBlank()) Text(fileType.uppercase(), style = MaterialTheme.typography.labelSmall, color = MaterialTheme.colorScheme.primary)
+                                    if (locked) {
+                                        Text("LOCKED • UGX $price", style = MaterialTheme.typography.labelSmall, color = MaterialTheme.colorScheme.tertiary, fontWeight = FontWeight.Bold)
+                                    } else if (price > 0 && tab == "papers") {
+                                        Text("Unlocked", style = MaterialTheme.typography.labelSmall, color = MaterialTheme.colorScheme.primary)
+                                    }
+                                }
                                 Spacer(Modifier.height(6.dp))
                                 Row(horizontalArrangement = Arrangement.spacedBy(8.dp)) {
+                                    if (locked) {
+                                        Button(
+                                            onClick = {
+                                                if (uid.isBlank()) {
+                                                    paymentMessage = "Sign in to unlock paid papers."
+                                                } else {
+                                                    startPaymentFor(paperId, "Unlock: $title")
+                                                }
+                                            },
+                                            enabled = url.isNotBlank() && !paymentBusy,
+                                            contentPadding = PaddingValues(horizontal = 12.dp, vertical = 4.dp)
+                                        ) { Text("Unlock (UGX $price)") }
+                                        if (pendingReference.isNotBlank()) {
+                                            OutlinedButton(
+                                                onClick = { verifyDialogOpen = true },
+                                                enabled = !paymentBusy,
+                                                contentPadding = PaddingValues(horizontal = 12.dp, vertical = 4.dp)
+                                            ) { Text("Verify") }
+                                        }
+                                    } else {
+                                        OutlinedButton(
+                                            onClick = { viewing = Triple(url, title, fileType) },
+                                            enabled = canOpen,
+                                            contentPadding = PaddingValues(horizontal = 12.dp, vertical = 4.dp)
+                                        ) { Text("View") }
+                                        OutlinedButton(
+                                            onClick = {
+                                                if (url.isNotBlank()) {
+                                                    val ok = org.holidaylink.app.media.MediaDownload.save(context, url, title)
+                                                    if (!ok) android.widget.Toast.makeText(context, "Couldn't start the download.", android.widget.Toast.LENGTH_SHORT).show()
+                                                }
+                                            },
+                                            enabled = canOpen,
+                                            contentPadding = PaddingValues(horizontal = 12.dp, vertical = 4.dp)
+                                        ) { Text("Download") }
+                                    }
                                     OutlinedButton(
-                                        onClick = { viewing = Triple(url, title, fileType) },
-                                        enabled = url.isNotBlank(),
-                                        contentPadding = PaddingValues(horizontal = 12.dp, vertical = 4.dp)
-                                    ) { Text("View") }
-                                    OutlinedButton(
-                                        onClick = {
-                                            if (url.isNotBlank()) {
-                                                val ok = org.holidaylink.app.media.MediaDownload.save(context, url, title)
-                                                if (!ok) android.widget.Toast.makeText(context, "Couldn't start the download.", android.widget.Toast.LENGTH_SHORT).show()
-                                            }
-                                        },
-                                        enabled = url.isNotBlank(),
-                                        contentPadding = PaddingValues(horizontal = 12.dp, vertical = 4.dp)
-                                    ) { Text("Download") }
-                                    OutlinedButton(
-                                        onClick = { shareDoc(ids[i], title) },
+                                        onClick = { shareDoc(paperId, title) },
                                         contentPadding = PaddingValues(horizontal = 12.dp, vertical = 4.dp)
                                     ) { Text(tr("Share")) }
                                 }

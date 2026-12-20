@@ -927,6 +927,15 @@ fun ChatScreen(
 
     val blockedPeerId = peerUser?.id?.takeIf { it.isNotBlank() }
     val isBlocked = blockedPeerId != null && AppSettings.isUserBlocked(blockedPeerId)
+    val officialPeerId = (peerUser?.id ?: chat.peerId ?: "").trim()
+    val officialPeerUsername = (peerUser?.username ?: chat.peer?.username ?: "").trim().lowercase()
+    val isOfficialNoReply = !chat.isGroup && (
+        officialPeerId == "official_holidaylink" ||
+        officialPeerId == "official_holidaylink-developers" ||
+        officialPeerUsername == "holidaylink" ||
+        officialPeerUsername == "holidaylink_developers"
+    )
+    val isHolidayLinkBots = officialPeerId == "bot_botfather" || officialPeerUsername == "botfather" || officialPeerUsername == "holidaylink_bots"
 
     Box(Modifier.fillMaxSize()) {
         // One continuous background: the wallpaper now also runs behind the composer and the
@@ -1110,6 +1119,18 @@ fun ChatScreen(
                         TextButton(onClick = { AppSettings.setUserBlocked(blockedPeerId, false) }) {
                             Text(tr("Unblock"))
                         }
+                    }
+                } else if (isOfficialNoReply) {
+                    Row(
+                        Modifier.fillMaxWidth().padding(horizontal = 16.dp, vertical = 12.dp),
+                        verticalAlignment = Alignment.CenterVertically
+                    ) {
+                        Text(
+                            "This is an official HolidayLink account. You can message HolidayLink Bots for help.",
+                            Modifier.weight(1f),
+                            style = MaterialTheme.typography.bodyMedium,
+                            color = MaterialTheme.colorScheme.onSurfaceVariant
+                        )
                     }
                 } else {
                 if (mention != null && !sending && !aiSending) {

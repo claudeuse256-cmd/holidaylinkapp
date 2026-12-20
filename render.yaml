@@ -64,3 +64,22 @@ services:
         sync: false
       - key: FIREBASE_APP_ID
         sync: false
+      # PesaJet papers payments (see server/src/papers.js)
+      - key: PESAJET_BASE_URL
+        value: "https://payments.pesajet.com/api/v1"
+      - key: PESAJET_PUBLIC_URL
+        value: "https://pay.pesajet.com"
+      - key: PESAJET_API_KEY
+        sync: false
+      - key: PESAJET_MERCHANT_ID
+        sync: false
+      - key: PESAJET_WEBHOOK_SECRET
+        sync: false
+      - key: PESAJET_CREATE_PAYMENT_PATH
+        value: "/payments"
+      - key: PESAJET_VERIFY_PAYMENT_PATH_PREFIX
+        value: "/payments/"
+      - key: PAPERS_ACCESS_DAYS
+        value: "365"
+      - key: SITE_PUBLIC_URL
+        value: "https://holidaylink.org"

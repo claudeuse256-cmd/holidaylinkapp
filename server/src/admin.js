@@ -12,9 +12,10 @@ export const RES = {
   papers: { label: 'Papers & guides', g: 'content', cols: ['title', 'subject', 'category', 'year'], t: { title: '', subject: '', category: '', year: '', fileUrl: '' }, del: 1, stamp: 1 },
   releases: { label: 'App releases', g: 'content', cols: ['versionName', 'status', 'mandatory'], t: { versionName: '', versionCode: 0, apkUrl: '', notes: '', mandatory: false, status: 'pending' }, del: 1 },
   videos: { label: 'Videos', g: 'content', cols: ['title'], t: { title: '', description: '', url: '', downloadUrl: '' }, del: 1 },
-  subjects: { label: 'Subjects', g: 'content', cols: ['name'], t: { name: '' }, del: 1 },
   ads: { label: 'Ads', g: 'content', cols: ['title'], t: { title: '', image: '', link: '' }, del: 1 },
   skills: { label: 'Skills', g: 'content', cols: ['name'], t: { name: '' }, del: 1 },
+  users: { label: 'Users', g: 'review', cols: ['name', 'phone'], t: {}, del: 0 },
+  notifications: rev('Notifications'),
   storeOrders: rev('Store orders'), quizPayments: rev('Quiz payments'), bookings: rev('Event bookings'),
   withdrawals: rev('Withdrawals'), transactions: rev('Transactions'), reports: rev('Reports'), banAppeals: rev('Ban appeals'), passwordRequests: rev('Password requests'),
 };
@@ -115,12 +116,16 @@ export function mountAdmin(app, { admin, db, pushToUser, normalizePhone }) {
     res.json({ items: s.docs.map((d) => ({ id: d.id, name: d.get('name') || '', username: d.get('username') || '', about: d.get('about') || '', profilePic: d.get('profilePic') || '', replyMode: d.get('replyMode') || 'open', allowCalls: d.get('allowCalls') === true })) }); }));
   async function upsertOfficial(slug, name, about, pic, username, extra = {}) {
     const id = 'official_' + slug; const ref = users().doc(id), ex = await ref.get();
-    await ref.set({ name, username: username || slug.replace(/-/g, '_'), bio: about, about, profilePic: pic || null, verified: true, verifiedType: 'official', official: true, online: false, ...extra, ...(ex.exists ? {} : { createdAt: now() }) }, { merge: true }); return id;
+    await ref.set({ name, username: username || slug.replace(/-/g, '_'), bio: about, about, profilePic: pic || null, verified: true, verifiedType: 'official', official: true, online: false, ...extra, ...(ex.exists ? {} : { createdAt: now() }) }, { merge: true });
+    // Only HolidayLink Bots may receive user messages. The other two are broadcast-only.
+    if (slug === 'holidaylink' || slug === 'holidaylink-developers') await ref.set({ replyMode: 'none' }, { merge: true });
+    return id;
   }
   app.post('/admin/official', guard, wrap(async (req, res) => {
     const slug = str(req.body.slug, 40).toLowerCase().replace(/[^a-z0-9-]/g, ''), name = str(req.body.name, 60);
     if (!slug || !name) return res.status(400).json({ error: 'INVALID', message: 'Slug and display name are required.' });
-    const id = await upsertOfficial(slug, name, str(req.body.about, 300), str(req.body.profilePic, 500), str(req.body.username, 32).toLowerCase(), { replyMode: req.body.replyMode === 'none' ? 'none' : 'open', allowCalls: req.body.allowCalls === true }); audit(req, 'official.upsert', id); res.json({ id }); }));
+    const ALLOWED = ['holidaylink', 'holidaylink-developers', 'holidaylink-bots']; if (!ALLOWED.includes(slug)) return res.status(400).json({ error: 'INVALID', message: 'Only holidaylink, holidaylink-developers and holidaylink-bots are official accounts.' });
+    const id = await upsertOfficial(slug, name, str(req.body.about, 300), str(req.body.profilePic, 500), str(req.body.username, 32).toLowerCase(), { replyMode: slug === 'holidaylink' || slug === 'holidaylink-developers' ? 'none' : 'open', allowCalls: slug === 'holidaylink-bots' && req.body.allowCalls === true }); audit(req, 'official.upsert', id); res.json({ id }); }));
   async function officialSend(off, to, text) {
     const o = await users().doc(off).get(); if (!o.exists || o.get('official') !== true) throw new Error('not official');
     const chatId = [off, to].sort().join('_'), ref = db().collection('chats').doc(chatId), t = now();
@@ -169,13 +174,20 @@ export function mountAdmin(app, { admin, db, pushToUser, normalizePhone }) {
     audit(req, 'devapp.' + status, req.params.id); res.json({ ok: true }); }));
   // ---- public statuses: shown to every user in the Status screen as the official "HolidayLink" account
   const PUB = 'official_holidaylink';
+  // Exactly three official accounts are allowed: HolidayLink, HolidayLink Developers, HolidayLink Bots.
+  const OFFICIAL_IDS = ['official_holidaylink', 'official_holidaylink-developers', 'official_holidaylink-bots', 'bot_botfather'];
+  db().collection('users').where('official', '==', true).limit(100).get().then((s) => {
+    for (const d of s.docs) if (!OFFICIAL_IDS.includes(d.id)) d.ref.update({ official: false, verified: false, verifiedType: null }).catch(() => {});
+  }).catch(() => {});
   app.get('/admin/statuses', guard, wrap(async (_q, res) => { const s = await db().collection('statuses').where('userId', '==', PUB).limit(50).get();
-    res.json({ items: s.docs.map((d) => ({ id: d.id, kind: d.get('kind') || 'text', body: d.get('body') || '', mediaUrl: d.get('mediaUrl') || '', createdAt: d.get('createdAt')?.toMillis?.() || 0, expiresAt: d.get('expiresAt')?.toMillis?.() || 0 })).sort((x, y) => y.createdAt - x.createdAt) }); }));
+    res.json({ items: s.docs.map((d) => ({ id: d.id, kind: d.get('kind') || 'text', body: d.get('body') || '', mediaUrl: d.get('mediaUrl') || '', ctaLabel: d.get('ctaLabel') || '', ctaUrl: d.get('ctaUrl') || '', ctaKind: d.get('ctaKind') || 'link', createdAt: d.get('createdAt')?.toMillis?.() || 0, expiresAt: d.get('expiresAt')?.toMillis?.() || 0 })).sort((x, y) => y.createdAt - x.createdAt) }); }));
   app.post('/admin/statuses', guard, wrap(async (req, res) => {
     const kind = ['text', 'image', 'video'].includes(req.body.kind) ? req.body.kind : 'text', body = str(req.body.body, 700), mediaUrl = str(req.body.mediaUrl, 1000), hours = Math.min(72, Math.max(1, Number(req.body.hours) || 24));
     if ((kind === 'text' && !body) || (kind !== 'text' && !/^https:\/\//i.test(mediaUrl))) return res.status(400).json({ error: 'INVALID', message: kind === 'text' ? 'Write the status text.' : 'An https media link is required.' });
+    const ctaLabel = str(req.body.ctaLabel, 40), ctaUrl = str(req.body.ctaUrl, 1000), ctaKind = ['link', 'open_chat', 'join_group', 'open_profile'].includes(req.body.ctaKind) ? req.body.ctaKind : 'link';
+    if ((ctaLabel || ctaUrl) && (!ctaLabel || !/^https:\/\//i.test(ctaUrl))) return res.status(400).json({ error: 'INVALID', message: 'CTA needs a label and an https URL.' });
     await upsertOfficial('holidaylink', 'HolidayLink', 'Official HolidayLink updates', null, 'holidaylink');
-    const r = await db().collection('statuses').add({ userId: PUB, kind, body, mediaUrl: kind === 'text' ? null : mediaUrl, createdAt: now(), expiresAt: ts(Date.now() + hours * 36e5), official: true, by: req.admin.sub });
+    const r = await db().collection('statuses').add({ userId: PUB, kind, body, mediaUrl: kind === 'text' ? null : mediaUrl, ctaLabel: ctaLabel || null, ctaUrl: ctaUrl || null, ctaKind: ctaLabel ? ctaKind : null, createdAt: now(), expiresAt: ts(Date.now() + hours * 36e5), official: true, by: req.admin.sub });
     audit(req, 'status.create', r.id); res.json({ id: r.id }); }));
   app.delete('/admin/statuses/:id', guard, wrap(async (req, res) => { if (!safeId(req.params.id)) return res.status(400).json({ error: 'INVALID' }); await db().collection('statuses').doc(req.params.id).delete(); audit(req, 'status.delete', req.params.id); res.json({ ok: true }); }));
 
@@ -210,5 +222,7 @@ export function mountAdmin(app, { admin, db, pushToUser, normalizePhone }) {
     const folder = (env.CLOUDINARY_FOLDER || 'holidaylink') + '/admin', timestamp = Math.floor(Date.now() / 1e3);
     res.json({ cloudName, apiKey, timestamp, folder, signature: crypto.createHash('sha1').update(`folder=${folder}&timestamp=${timestamp}${sec}`).digest('hex') });
   }));
+  // Broadcast-only official account used by public statuses. Never accepts replies.
+  upsertOfficial('holidaylink', 'HolidayLink', 'Official HolidayLink updates', null, 'holidaylink', { replyMode: 'none' }).catch((e) => console.error('[admin] official seed failed', e.message));
   return { guard };
 }

@@ -971,6 +971,20 @@ private fun StatusViewersSheet(status: StatusUpdate, onDismiss: () -> Unit) {
 /** Names/photos of status authors, kept for the process so a refresh does not re-read each profile. */
 private val statusAuthorCache = java.util.concurrent.ConcurrentHashMap<String, Pair<String, String?>>()
 
+/** Optional call-to-action attached to a status (e.g. official HolidayLink posts). */
+private data class StatusCta(val label: String, val url: String, val kind: String)
+private val statusCtaCache = java.util.concurrent.ConcurrentHashMap<String, StatusCta>()
+
+private fun documentCta(doc: com.google.firebase.firestore.DocumentSnapshot): StatusCta? {
+    val label = doc.getString("ctaLabel")?.trim().orEmpty()
+    val url = doc.getString("ctaUrl")?.trim().orEmpty()
+    if (label.isBlank() || url.isBlank()) return null
+    val kind = doc.getString("ctaKind")?.trim()?.lowercase().takeIf {
+        it in setOf("link", "open_chat", "join_group", "open_profile")
+    } ?: "link"
+    return StatusCta(label = label, url = url, kind = kind)
+}
+
 private suspend fun loadFirestoreStatuses(
     source: com.google.firebase.firestore.Source = com.google.firebase.firestore.Source.DEFAULT
 ): List<StatusUpdate> {
@@ -1000,6 +1014,7 @@ private suspend fun loadFirestoreStatuses(
                 found
             }
         }
+        documentCta(d)?.let { statusCtaCache[d.id] = it } ?: statusCtaCache.remove(d.id)
         StatusUpdate(
             id = d.id,
             userId = userId,
@@ -1576,12 +1591,22 @@ private fun StatusViewer(
                         val displayBody = statusDisplayBody(current)
                         if (displayBody.isNotBlank()) {
                             Text(
-                                displayBody,
+                                linkify(displayBody, Color(0xFF8CD7FF)),
                                 color = Color.White,
                                 style = MaterialTheme.typography.headlineSmall,
                                 textAlign = TextAlign.Center,
-                                modifier = Modifier.padding(36.dp).widthIn(max = 260.dp)
+                                modifier = Modifier.padding(36.dp).widthIn(max = 280.dp)
                             )
+                        }
+                        if (displayBody.contains("http://", ignoreCase = true) || displayBody.contains("https://", ignoreCase = true)) {
+                            Box(Modifier.padding(horizontal = 20.dp).widthIn(max = 320.dp)) {
+                                LinkPreviewCard(displayBody)
+                            }
+                        }
+                        val textCta = statusCtaCache[current.id]
+                        if (textCta != null) {
+                            Spacer(Modifier.height(12.dp))
+                            StatusCtaButton(cta = textCta)
                         }
                         StatusMentionChipsRow(
                             status = current,
@@ -1699,7 +1724,7 @@ private fun StatusViewer(
                 val caption = statusDisplayBody(current)
                 if (!current.mediaUrl.isNullOrBlank() && caption.isNotBlank()) {
                     Text(
-                        caption,
+                        linkify(caption, Color(0xFF8CD7FF)),
                         color = Color.White,
                         style = MaterialTheme.typography.bodyLarge,
                         modifier = Modifier.padding(horizontal = 20.dp, vertical = 10.dp)
@@ -1713,6 +1738,21 @@ private fun StatusViewer(
                             onOpenMention = onOpenMention,
                             onOpenProfile = onOpenProfile
                         )
+                    }
+                }
+                // For media/voice/file statuses show preview+CTA here (text-only statuses render them in the centered block).
+                val isTextOnlyStatus = current.mediaUrl.isNullOrBlank() && !(current.kind == "voice" && current.audioBlob != null)
+                if (!isTextOnlyStatus) {
+                    if (caption.isNotBlank() && (caption.contains("http://", true) || caption.contains("https://", true))) {
+                        Box(Modifier.padding(horizontal = 16.dp, vertical = 4.dp)) {
+                            LinkPreviewCard(caption)
+                        }
+                    }
+                    val currentCta = statusCtaCache[current.id]
+                    if (currentCta != null) {
+                        Box(Modifier.fillMaxWidth().padding(horizontal = 20.dp, vertical = 6.dp), contentAlignment = Alignment.CenterStart) {
+                            StatusCtaButton(cta = currentCta)
+                        }
                     }
                 }
 
@@ -1744,7 +1784,7 @@ private fun StatusViewer(
                             style = MaterialTheme.typography.labelMedium
                         )
                     }
-                } else if (onReply != null) {
+                } else if (onReply != null && current.userId !in PublicStatus.officialIds) {
                     Row(
                         Modifier.fillMaxWidth().padding(horizontal = 16.dp, vertical = 2.dp),
                         horizontalArrangement = Arrangement.SpaceEvenly,
@@ -1897,6 +1937,29 @@ private fun StatusViewer(
                 }
             }
         }
+    }
+}
+
+@Composable
+private fun StatusCtaButton(cta: StatusCta) {
+    val context = LocalContext.current
+    androidx.compose.material3.Button(
+        onClick = {
+            val url = cta.url.trim()
+            if (url.isBlank()) return@Button
+            // link / join_group / open_chat / open_profile: open the https URL.
+            // App links (https://holidaylink.org/...) route into the app when supported.
+            runCatching {
+                context.startActivity(Intent(Intent.ACTION_VIEW, Uri.parse(url)))
+            }
+        },
+        shape = RoundedCornerShape(24.dp),
+        colors = androidx.compose.material3.ButtonDefaults.buttonColors(
+            containerColor = Color(0xFF1D9E7A),
+            contentColor = Color.White
+        )
+    ) {
+        Text(cta.label, fontWeight = FontWeight.SemiBold, maxLines = 1, overflow = TextOverflow.Ellipsis)
     }
 }
 
