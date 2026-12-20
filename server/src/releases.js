@@ -8,7 +8,7 @@ function codeFromTag(tag) {
 }
 
 async function githubGet(path) {
-  if (!GITHUB_TOKEN) throw new Error('GITHUB_TOKEN is not configured');
+  if (!GITHUB_TOKEN) throw new Error('GITHUB_TOKEN is not configured on the server (Render env var GITHUB_TOKEN).');
   const response = await fetch(`https://api.github.com/repos/${GITHUB_REPO}${path}`, {
     headers: {
       Authorization: `Bearer ${GITHUB_TOKEN}`,
@@ -17,7 +17,14 @@ async function githubGet(path) {
       'User-Agent': 'HolidayLink-Server'
     }
   });
-  if (!response.ok) throw new Error(`GitHub request failed (${response.status})`);
+  if (!response.ok) {
+    const detail = response.status === 401
+      ? 'GitHub returned 401: token is invalid/expired or lacks access to this repo. Set a valid Render env GITHUB_TOKEN (PAT with repo read access to ' + GITHUB_REPO + ').'
+      : response.status === 404
+        ? `GitHub repo/release not found (${GITHUB_REPO}). Check GITHUB_REPO and token access.`
+        : `GitHub request failed (${response.status}).`;
+    throw new Error(detail);
+  }
   return response.json();
 }
 
