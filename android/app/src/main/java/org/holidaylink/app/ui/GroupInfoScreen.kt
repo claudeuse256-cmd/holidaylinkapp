@@ -1,4 +1,4 @@
-@file:OptIn(ExperimentalMaterial3Api::class)
+﻿@file:OptIn(ExperimentalMaterial3Api::class)
 
 package org.holidaylink.app.ui
 
@@ -193,7 +193,7 @@ fun GroupInfoScreen(
         snackbarHost = { SnackbarHost(snackbar) }
     ) { padding ->
         if (loading && g == null) {
-            Box(Modifier.padding(padding).fillMaxSize()) { LoadingState(label = "Loading group…") }
+            Box(Modifier.padding(padding).fillMaxSize()) { LoadingState(label = "Loading groupâ€¦") }
         } else {
             Column(
                 Modifier.padding(padding).fillMaxSize().verticalScroll(rememberScrollState())
@@ -245,7 +245,7 @@ fun GroupInfoScreen(
                         )
                         Spacer(Modifier.width(4.dp))
                         Text(
-                            "${members.size} members · ${if (g?.privacy == "public") "Public" else "Private"}",
+                            "${members.size} members Â· ${if (g?.privacy == "public") "Public" else "Private"}",
                             style = MaterialTheme.typography.labelMedium,
                             color = MaterialTheme.colorScheme.onSurfaceVariant
                         )
@@ -345,16 +345,16 @@ fun GroupInfoScreen(
                     SettingsNavRow(
                         title = "Share group",
                         icon = Icons.Default.Share,
-                        subtitle = "Send the group name to a friend",
+                        subtitle = "Send the group link to a friend",
                         onClick = { shareGroup(context, g?.name ?: chat.title.orEmpty(), chat.id) }
                     )
                     SettingsDivider()
                     SettingsNavRow(
                         title = "Copy group link",
                         icon = Icons.Default.Link,
-                        subtitle = "Paste it in a chat on this phone",
+                        subtitle = "Copy the group link",
                         onClick = {
-                            copyGroupLink(context)
+                            copyGroupLink(context, chat.id)
                             scope.launch { snackbar.showSnackbar("Group link copied") }
                         }
                     )
@@ -769,12 +769,11 @@ private fun setRule(
     }
 }
 
-/** Shares the group name (and id) through the system share sheet. */
+/** Shares the group name and link through the system share sheet. */
 private fun shareGroup(context: Context, name: String, chatId: String) {
-    val text = "Join \"${name.ifBlank { "our group" }}\" on HolidayLink.\n" +
-        "Open HolidayLink → New chat → Group, or ask for the invite.\n" +
-        "Join link: https://holidaylink.org/g/$chatId\n" +
-        "Group ID: $chatId"
+    val link = "https://holidaylink.org/g/$chatId"
+    val label = name.ifBlank { "our group" }
+    val text = "Join \"$label\" on HolidayLink:\n$link"
     val intent = Intent(Intent.ACTION_SEND).apply {
         type = "text/plain"
         putExtra(Intent.EXTRA_TEXT, text)
@@ -784,7 +783,9 @@ private fun shareGroup(context: Context, name: String, chatId: String) {
 
 private fun copyGroupLink(context: Context, chatId: String = "") {
     val manager = context.getSystemService(Context.CLIPBOARD_SERVICE) as? ClipboardManager ?: return
-    val text = if (chatId.isBlank()) "https://holidaylink.app/group"
-    else "https://holidaylink.app/group/$chatId"
-    manager.setPrimaryClip(ClipData.newPlainText("HolidayLink group", text))
+    val text = when {
+        chatId.isNotBlank() -> "https://holidaylink.org/g/$chatId"
+        else -> "https://holidaylink.org"
+    }
+    manager.setPrimaryClip(ClipData.newPlainText("HolidayLink group link", text))
 }

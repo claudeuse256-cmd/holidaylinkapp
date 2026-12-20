@@ -27,6 +27,7 @@ import androidx.compose.material.icons.automirrored.filled.ArrowBack
 import androidx.compose.material.icons.filled.CameraAlt
 import androidx.compose.material.icons.filled.Delete
 import androidx.compose.material.icons.filled.Edit
+import androidx.compose.material.icons.filled.Link
 import androidx.compose.material.icons.filled.QrCode2
 import androidx.compose.material.icons.filled.Share
 import androidx.compose.material3.AlertDialog
@@ -107,6 +108,57 @@ fun MyProfileScreen(api: Api, onBack: () -> Unit) {
     var username by remember { mutableStateOf(me?.username.orEmpty()) }
     var about by remember { mutableStateOf(me?.about.orEmpty()) }
     var showQr by remember { mutableStateOf(false) }
+    var usernameTaken by remember { mutableStateOf<Boolean?>(null) }
+    var checkingUsername by remember { mutableStateOf(false) }
+    var usernameSuggestions by remember { mutableStateOf<List<String>>(emptyList()) }
+
+    fun suggestUsernames(name: String, base: String): List<String> {
+        val seed = (name.ifBlank { base }).lowercase().replace(Regex("[^a-z0-9_ ]"), " ").trim()
+        val parts = seed.split(Regex("\\s+")).filter { it.isNotBlank() }
+        val compact = parts.joinToString("")
+        val joined = parts.joinToString("_")
+        val first = parts.firstOrNull().orEmpty()
+        val last = parts.lastOrNull().orEmpty()
+        val raw = mutableListOf<String>()
+        if (compact.length >= 3) raw += compact
+        if (joined.length >= 3) raw += joined
+        if (first.length >= 3 && last.isNotBlank()) raw += (first + last)
+        if (first.length >= 3) raw += (first + "hl")
+        if (compact.length >= 3) raw += (compact.take(12) + "254")
+        val cleaned = raw.map { it.filter { c -> c.isLetterOrDigit() || c == '_' }.take(32) }
+            .filter { it.length >= 3 }
+            .distinct()
+            .toMutableList()
+        if (cleaned.isEmpty()) cleaned += listOf("holiday_user", "holidaylink_user")
+        return cleaned.take(6)
+    }
+
+    LaunchedEffect(username, displayName, editing, me?.username) {
+        val clean = username.trim().lowercase().filter { it.isLetterOrDigit() || it == '_' }
+        val current = me?.username?.trim()?.lowercase().orEmpty()
+        usernameTaken = null
+        usernameSuggestions = emptyList()
+        if (!editing || clean.length < 3 || clean == current) {
+            checkingUsername = false
+            return@LaunchedEffect
+        }
+        checkingUsername = true
+        kotlinx.coroutines.delay(450)
+        val uid = FirebaseBackend.uid.orEmpty()
+        val taken = runCatching { FirebaseBackend.isUsernameTaken(clean, uid) }.getOrNull()
+        checkingUsername = false
+        usernameTaken = taken
+        if (taken == true) {
+            val candidates = suggestUsernames(displayName, clean)
+            val available = mutableListOf<String>()
+            for (c in candidates) {
+                if (available.size >= 4) break
+                val isTaken = runCatching { FirebaseBackend.isUsernameTaken(c, uid) }.getOrDefault(true)
+                if (!isTaken && c != clean) available += c
+            }
+            usernameSuggestions = if (available.isNotEmpty()) available else candidates.take(4)
+        }
+    }
 
     suspend fun reload() {
         loading = me == null
@@ -255,14 +307,39 @@ fun MyProfileScreen(api: Api, onBack: () -> Unit) {
                             label = { Text("Username") },
                             prefix = { Text("@") },
                             singleLine = true,
-                            isError = username.length in 1..2,
+                            isError = username.length in 1..2 || usernameTaken == true,
                             supportingText = {
-                                if (username.length in 1..2) {
-                                    Text("Usernames need at least 3 characters.")
+                                when {
+                                    username.length in 1..2 -> Text("Usernames need at least 3 characters.")
+                                    checkingUsername -> Text("Checking username...")
+                                    usernameTaken == true -> Text("That username is already taken. Try one below.")
+                                    usernameTaken == false && username.length >= 3 -> Text("Username is available.")
                                 }
                             },
                             modifier = Modifier.fillMaxWidth()
                         )
+                        if (usernameTaken == true && usernameSuggestions.isNotEmpty()) {
+                            Spacer(Modifier.height(8.dp))
+                            Text("Suggestions:", style = MaterialTheme.typography.labelMedium, color = MaterialTheme.colorScheme.primary)
+                            Spacer(Modifier.height(6.dp))
+                            Row(horizontalArrangement = Arrangement.spacedBy(8.dp), modifier = Modifier.fillMaxWidth()) {
+                                usernameSuggestions.take(2).forEach { suggestion ->
+                                    OutlinedButton(onClick = { username = suggestion }, modifier = Modifier.weight(1f)) {
+                                        Text("@$suggestion", maxLines = 1)
+                                    }
+                                }
+                            }
+                            if (usernameSuggestions.size > 2) {
+                                Spacer(Modifier.height(6.dp))
+                                Row(horizontalArrangement = Arrangement.spacedBy(8.dp), modifier = Modifier.fillMaxWidth()) {
+                                    usernameSuggestions.drop(2).take(2).forEach { suggestion ->
+                                        OutlinedButton(onClick = { username = suggestion }, modifier = Modifier.weight(1f)) {
+                                            Text("@$suggestion", maxLines = 1)
+                                        }
+                                    }
+                                }
+                            }
+                        }
                         Spacer(Modifier.height(12.dp))
                         OutlinedTextField(
                             value = about,
@@ -307,7 +384,7 @@ fun MyProfileScreen(api: Api, onBack: () -> Unit) {
                                         saving = false
                                     }
                                 },
-                                enabled = displayName.isNotBlank() && username.length >= 3 && !saving,
+                                enabled = displayName.isNotBlank() && username.length >= 3 && !saving && usernameTaken != true,
                                 modifier = Modifier.weight(1f)
                             ) { Text(tr("Save")) }
                         }
@@ -389,13 +466,24 @@ fun MyProfileScreen(api: Api, onBack: () -> Unit) {
                                 SettingsNavRow(
                                     title = "Share profile link",
                                     icon = Icons.Default.Share,
-                                    subtitle = "Send your @username to a friend",
+                                    subtitle = "Send your HolidayLink link to a friend",
                                     onClick = { shareProfile(context, me) }
+                                )
+                                SettingsNavRow(
+                                    title = "Copy profile link",
+                                    icon = Icons.Default.Link,
+                                    subtitle = if (profile.username.isNotBlank()) "https://holidaylink.org/u/${profile.username}" else "https://holidaylink.org/u/${profile.id}",
+                                    onClick = {
+                                        val manager = context.getSystemService(android.content.Context.CLIPBOARD_SERVICE) as? android.content.ClipboardManager ?: return@SettingsNavRow
+                                        val link = if (profile.username.isNotBlank()) "https://holidaylink.org/u/${profile.username}" else "https://holidaylink.org/u/${profile.id}"
+                                        manager.setPrimaryClip(android.content.ClipData.newPlainText("HolidayLink profile link", link))
+                                        scope.launch { snackbar.showSnackbar("Profile link copied") }
+                                    }
                                 )
                                 SettingsNavRow(
                                     title = "My QR code",
                                     icon = Icons.Default.QrCode2,
-                                    subtitle = if (profile.username.isNotBlank()) "@${profile.username}" else "Show your code",
+                                    subtitle = if (profile.username.isNotBlank()) "https://holidaylink.org/u/${profile.username}" else "Show your code",
                                     onClick = { showQr = true }
                                 )
                             }
@@ -515,11 +603,17 @@ private fun countryNameFor(phone: String): String {
 
 /** Shares the profile through Android's share sheet. */
 private fun shareProfile(context: android.content.Context, me: Me?) {
-    val handle = me?.username?.takeIf { it.isNotBlank() }?.let { "@$it" }
-    val text = if (handle != null) {
-        "Find me on HolidayLink: $handle"
+    val username = me?.username?.takeIf { it.isNotBlank() }
+    val id = me?.id?.takeIf { it.isNotBlank() }
+    val link = when {
+        username != null -> "https://holidaylink.org/u/$username"
+        id != null -> "https://holidaylink.org/u/$id"
+        else -> "https://holidaylink.org"
+    }
+    val text = if (username != null) {
+        "Find me on HolidayLink: @$username\n$link"
     } else {
-        "I'm on HolidayLink."
+        "Find me on HolidayLink\n$link"
     }
     val intent = Intent(Intent.ACTION_SEND)
         .setType("text/plain")
@@ -547,7 +641,7 @@ private fun qrBitmap(text: String, sizePx: Int = 640): Bitmap? = runCatching {
 @Composable
 private fun QrCodeDialog(me: Me, onDismiss: () -> Unit) {
     val context = LocalContext.current
-    val payload = "https://holidaylink.org/@${me.username.ifBlank { me.id }}"
+    val payload = "https://holidaylink.org/u/${me.username.ifBlank { me.id }}"
     val bitmap = remember(payload) { qrBitmap(payload) }
     AlertDialog(
         onDismissRequest = onDismiss,

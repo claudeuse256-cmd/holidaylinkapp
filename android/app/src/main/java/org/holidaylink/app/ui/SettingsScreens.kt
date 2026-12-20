@@ -1,4 +1,4 @@
-@file:OptIn(ExperimentalMaterial3Api::class)
+﻿@file:OptIn(ExperimentalMaterial3Api::class)
 
 package org.holidaylink.app.ui
 
@@ -214,7 +214,7 @@ private fun <T> ChoiceDialog(
 
 /**
  * Settings landing screen: profile header first, then compact grouped rows.
- * Deliberately not one giant card per setting — rows stay tight like a mature messaging app.
+ * Deliberately not one giant card per setting â€” rows stay tight like a mature messaging app.
  */
 @Composable
 fun SettingsHub(
@@ -392,7 +392,7 @@ fun SettingsHub(
 
 /**
  * Privacy settings. Every change is written to the server, which is the component that actually
- * enforces it — hiding rows in the UI alone would be meaningless.
+ * enforces it â€” hiding rows in the UI alone would be meaningless.
  */
 @Composable
 fun PrivacyScreen(api: Api, onBack: () -> Unit, onOpenHiddenChats: () -> Unit = {}) {
@@ -441,7 +441,7 @@ fun PrivacyScreen(api: Api, onBack: () -> Unit, onOpenHiddenChats: () -> Unit = 
     val current = settings
     SettingsScaffold("Privacy", onBack, snackbar) {
         when {
-            loading -> LoadingState(label = "Loading privacy settings…")
+            loading -> LoadingState(label = "Loading privacy settingsâ€¦")
             error.isNotBlank() && current == null -> ErrorState(error)
             current == null -> ErrorState("Privacy settings are unavailable.")
 
@@ -518,7 +518,7 @@ fun PrivacyScreen(api: Api, onBack: () -> Unit, onOpenHiddenChats: () -> Unit = 
                     SettingsSwitchRow(
                         title = "Typing indicators",
                         icon = Icons.Default.TextFields,
-                        subtitle = "\"typing…\" both ways. Off means you send none and see none.",
+                        subtitle = "\"typingâ€¦\" both ways. Off means you send none and see none.",
                         checked = current.typingIndicators,
                         onCheckedChange = { push(current.copy(typingIndicators = it)) }
                     )
@@ -585,7 +585,7 @@ fun PrivacyScreen(api: Api, onBack: () -> Unit, onOpenHiddenChats: () -> Unit = 
                 when (it) {
                     "contacts" -> "My contacts"
                     "nobody" -> "Nobody"
-                    "selected" -> "Selected people…"
+                    "selected" -> "Selected peopleâ€¦"
                     else -> "Everyone"
                 }
             },
@@ -646,7 +646,7 @@ private fun PeoplePickerDialog(initial: Set<String>, onDone: (Set<String>) -> Un
         title = { Text("Share my number with") },
         text = {
             when {
-                loading -> Text("Loading…")
+                loading -> Text("Loadingâ€¦")
                 people.isEmpty() -> Text("You have no chats yet. Start a chat first, then choose who can see your number.")
                 else -> androidx.compose.foundation.lazy.LazyColumn(Modifier.heightIn(max = 360.dp)) {
                     items(people, key = { it.id }) { person ->
@@ -859,7 +859,7 @@ fun SecurityScreen(api: Api, onBack: () -> Unit, onOpenBlocked: () -> Unit) {
                     ) {
                         CircularProgressIndicator(Modifier.size(18.dp), strokeWidth = 2.dp)
                         Spacer(Modifier.width(12.dp))
-                        Text("Loading devices…")
+                        Text("Loading devicesâ€¦")
                     }
                 } else if (sessions.isEmpty()) {
                     SettingsNavRow(
@@ -972,7 +972,7 @@ fun BlockedScreen(api: Api, onBack: () -> Unit) {
 
     SettingsScaffold("Blocked contacts", onBack, snackbar) {
         when {
-            loading -> LoadingState(label = "Loading blocked contacts…")
+            loading -> LoadingState(label = "Loading blocked contactsâ€¦")
             error.isNotBlank() -> ErrorState(error) { reload++ }
             blocked.isEmpty() -> EmptyState(
                 icon = Icons.Default.Block,
@@ -1175,7 +1175,7 @@ fun NotificationsSettingsScreen(api: Api, onBack: () -> Unit) {
                         "HolidayLink",
                         "This is how a new message will look on your phone."
                     )
-                    scope.launch { snackbar.showSnackbar("Test alert sent — check your notification shade.") }
+                    scope.launch { snackbar.showSnackbar("Test alert sent â€” check your notification shade.") }
                 }
             }
 
@@ -1232,7 +1232,7 @@ fun NotificationsSettingsScreen(api: Api, onBack: () -> Unit) {
                 SettingsNavRow(
                     title = "Mute individual chats",
                     icon = Icons.Default.NotificationsOff,
-                    subtitle = "Open a chat, then ⋮ → Mute notifications",
+                    subtitle = "Open a chat, then â‹® â†’ Mute notifications",
                     onClick = { scope.launch { snackbar.showSnackbar("Open any chat to mute it.") } }
                 )
             }
@@ -1530,7 +1530,7 @@ private fun persistUriPermission(context: Context, uri: Uri) {
 /**
  * Screen transition picker.
  *
- * One preview plays at a time — twenty looping cards would keep the GPU busy for nothing — and it
+ * One preview plays at a time â€” twenty looping cards would keep the GPU busy for nothing â€” and it
  * runs the very same code the app uses when you move between screens, so what you see is what you
  * get. Nothing is applied until "Use this transition" is tapped.
  */
@@ -1772,7 +1772,7 @@ fun DataStorageScreen(onBack: () -> Unit) {
                                 cloudBackupBusy = false
                             }
                         }, modifier = Modifier.fillMaxWidth().padding(horizontal = 20.dp, vertical = 6.dp)
-                    ) { Text(if (cloudBackupBusy) "Please wait…" else "Send verification code") }
+                    ) { Text(if (cloudBackupBusy) "Please waitâ€¦" else "Send verification code") }
                     if (backupEmailCodeSent) {
                         androidx.compose.material3.OutlinedTextField(
                             value = backupCode, onValueChange = { backupCode = it.filter(Char::isDigit).take(6) },
@@ -1984,7 +1984,7 @@ fun ChatSettingsScreen(api: Api, onBack: () -> Unit) {
                 SettingsSwitchRow(
                     title = "Typing indicators",
                     icon = Icons.Default.TextFields,
-                    subtitle = "\"typing…\" both ways. Off means you send none and see none.",
+                    subtitle = "\"typingâ€¦\" both ways. Off means you send none and see none.",
                     checked = settings.typingIndicators,
                     onCheckedChange = {
                         AppSettings.setTypingIndicators(it)
@@ -2034,8 +2034,8 @@ fun ChatSettingsScreen(api: Api, onBack: () -> Unit) {
             }
 
             Text(
-                "Per-chat controls — mute, pin, block and clear cache — live in the chat's own " +
-                    "info sheet (tap ⋮ at the top of a conversation).",
+                "Per-chat controls â€” mute, pin, block and clear cache â€” live in the chat's own " +
+                    "info sheet (tap â‹® at the top of a conversation).",
                 style = MaterialTheme.typography.labelSmall,
                 color = MaterialTheme.colorScheme.onSurfaceVariant,
                 modifier = Modifier.padding(horizontal = 22.dp, vertical = 10.dp)
@@ -2055,11 +2055,11 @@ fun LanguageScreen(onBack: () -> Unit) {
                 LanguageOption("English", "en", settings.language)
                 LanguageOption("Kiswahili", "sw", settings.language)
                 LanguageOption("Luganda", "lg", settings.language)
-                LanguageOption("Français", "fr", settings.language)
+                LanguageOption("FranÃ§ais", "fr", settings.language)
                 LanguageOption("Runyankole", "rn", settings.language, available = false)
             }
             Text(
-                "English is fully translated. Kiswahili, Luganda and Français already cover the " +
+                "English is fully translated. Kiswahili, Luganda and FranÃ§ais already cover the " +
                     "tabs, buttons and common actions; screens that are not translated yet stay in " +
                     "English. Runyankole is coming.",
                 style = MaterialTheme.typography.labelSmall,
@@ -2246,9 +2246,9 @@ fun AboutScreen(onBack: () -> Unit) {
         SettingsSection("Honest limits") {
             Column(Modifier.padding(horizontal = 16.dp, vertical = 10.dp)) {
                 Text(
-                    "• Text messages use end-to-end encryption; attachments are not yet E2EE.\n" +
-                        "• Calls use WebRTC; some mobile networks may need a TURN relay in future.\n" +
-                        "• My QR code and in-app camera capture are not implemented yet.",
+                    "â€¢ Text messages use end-to-end encryption; attachments are not yet E2EE.\n" +
+                        "â€¢ Calls use WebRTC; some mobile networks may need a TURN relay in future.\n" +
+                        "â€¢ My QR code and in-app camera capture are not implemented yet.",
                     style = MaterialTheme.typography.bodySmall,
                     color = MaterialTheme.colorScheme.onSurfaceVariant
                 )
@@ -2330,7 +2330,7 @@ fun ServerSettingsScreen(api: Api, onBack: () -> Unit) {
                         }
                     },
                     enabled = !testing
-                ) { Text(if (testing) "Testing…" else "Test connection") }
+                ) { Text(if (testing) "Testingâ€¦" else "Test connection") }
             }
             Spacer(Modifier.height(8.dp))
             OutlinedButton(onClick = {
@@ -2359,25 +2359,34 @@ fun HiddenChatsScreen(onBack: () -> Unit) {
     var loading by remember { mutableStateOf(hiddenIds.isNotEmpty()) }
 
     LaunchedEffect(hiddenIds) {
-        if (hiddenIds.isEmpty()) { loading = false; return@LaunchedEffect }
+        if (hiddenIds.isEmpty()) {
+            loading = false
+            titles = emptyMap()
+            return@LaunchedEffect
+        }
         loading = true
         val resolved = mutableMapOf<String, String>()
-        val uid = org.holidaylink.app.net.FirebaseBackend.uid.orEmpty()
         runCatching {
-            // Best-effort: load known chats and map ids to names.
-            val rows = org.holidaylink.app.net.FirestoreChat.chatsFlow(uid).first()
-            val peerIds = rows.mapNotNull { it.peerId }.distinct()
-            val peers = runCatching { org.holidaylink.app.net.FirestoreChat.resolvePeers(peerIds) }.getOrDefault(emptyMap())
-            rows.forEach { row ->
-                if (row.id !in hiddenIds.toSet()) return@forEach
-                val name = when {
-                    row.isGroup || row.isBroadcast || row.isCommunity -> row.title.ifBlank { "Group" }
-                    else -> row.peerId?.let { peers[it]?.displayName }?.takeIf { it.isNotBlank() } ?: "Chat"
+            val uid = org.holidaylink.app.net.FirebaseBackend.uid.orEmpty()
+            if (uid.isNotBlank()) {
+                val rows = org.holidaylink.app.net.FirestoreChat.chatsFlow(uid).first()
+                val peerIds = rows.mapNotNull { runCatching { it.peerId }.getOrNull() }.distinct()
+                val peers = runCatching { org.holidaylink.app.net.FirestoreChat.resolvePeers(peerIds) }.getOrDefault(emptyMap())
+                rows.forEach { row ->
+                    runCatching {
+                        if (row.id !in hiddenIds.toSet()) return@forEach
+                        val isGroupLike = runCatching { row.isGroup || row.isBroadcast || row.isCommunity }.getOrDefault(false)
+                        val name = if (isGroupLike) {
+                            row.title?.takeIf { it.isNotBlank() } ?: "Group"
+                        } else {
+                            val peerId = runCatching { row.peerId }.getOrNull()
+                            peerId?.let { peers[it]?.displayName }?.takeIf { it.isNotBlank() } ?: "Chat"
+                        }
+                        resolved[row.id] = name
+                    }
                 }
-                resolved[row.id] = name
             }
         }
-        // Fallback label for any ids we couldn't resolve.
         hiddenIds.forEach { id -> if (!resolved.containsKey(id)) resolved[id] = "Hidden chat" }
         titles = resolved
         loading = false
@@ -2385,7 +2394,7 @@ fun HiddenChatsScreen(onBack: () -> Unit) {
 
     SettingsScaffold("Hidden chats", onBack, snackbar) {
         when {
-            loading -> LoadingState(label = "Loading hidden chats…")
+            loading -> LoadingState(label = "Loading hidden chats...")
             hiddenIds.isEmpty() -> EmptyState(
                 icon = Icons.Default.Lock,
                 title = "No hidden chats",
