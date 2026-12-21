@@ -1258,6 +1258,39 @@ mountDiscover(app, { admin, db, verifyBearer });
 mountBots(app, { admin, db, pushToUser, adminGuard: adminApi.guard, verifyBearer, normalizePhone });
 setInterval(dispatchDueScheduledMessages, 10000).unref();
 
+// ---------------------------------------------------------------- public feed (app fallback when Firestore client reads are blocked)
+app.get('/feed/public', async (_req, res) => {
+  try {
+    const s = await db().collection('posters').limit(120).get();
+    const items = s.docs.map((d) => {
+      const x = d.data() || {};
+      return {
+        id: d.id,
+        title: String(x.title || ''),
+        message: String(x.message || x.content || ''),
+        content: String(x.content || ''),
+        image: String(x.image || x.imageUrl || ''),
+        videoUrl: String(x.videoUrl || ''),
+        moreDetails: String(x.moreDetails || ''),
+        category: String(x.category || 'announcement'),
+        likes: Array.isArray(x.likes) ? x.likes.filter((v) => typeof v === 'string') : [],
+        comments: Array.isArray(x.comments) ? x.comments : [],
+        order: typeof x.order === 'number' ? x.order : null,
+        timestamp: x.timestamp && typeof x.timestamp.toDate === 'function' ? x.timestamp.toDate().toISOString() : (x.timestamp || x.createdAt || null),
+      };
+    }).sort((a, b) => {
+      const ao = typeof a.order === 'number' ? a.order : 999999;
+      const bo = typeof b.order === 'number' ? b.order : 999999;
+      if (ao !== bo) return ao - bo;
+      return String(b.timestamp || '').localeCompare(String(a.timestamp || ''));
+    });
+    res.json({ items });
+  } catch (e) {
+    console.error('[feed/public]', e.message);
+    res.status(500).json({ error: 'FAILED' });
+  }
+});
+
 // ---------------------------------------------------------------- public link previews (for web share pages / deep links)
 app.get('/link-preview/user/:id', async (req, res) => {
   try {

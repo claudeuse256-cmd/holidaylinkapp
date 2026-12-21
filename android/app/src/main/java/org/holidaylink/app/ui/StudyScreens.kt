@@ -87,10 +87,60 @@ import org.holidaylink.app.net.safeTimestampSeconds
 import org.holidaylink.app.net.awaitOrNull
 import org.holidaylink.app.net.FirebaseBackend
 import org.holidaylink.app.net.Imgbb
+import okhttp3.OkHttpClient
+import okhttp3.Request
+import org.holidaylink.app.config.AppConfig
+import org.json.JSONArray
+import org.json.JSONObject
+import kotlinx.coroutines.withContext
 // ==================================================================== feed
 
 /** Documents of one library collection, already ordered newest-first. */
 private data class StudyDocs(val ids: List<String>, val rows: List<Map<String, Any?>>)
+
+private val studyHttp = OkHttpClient()
+
+private fun JSONObject.toAnyMap(): Map<String, Any?> {
+    val out = linkedMapOf<String, Any?>()
+    val keys = keys()
+    while (keys.hasNext()) {
+        val k = keys.next()
+        val v = opt(k)
+        out[k] = when (v) {
+            is JSONObject -> v.toAnyMap()
+            is JSONArray -> (0 until v.length()).map { i ->
+                when (val it = v.opt(i)) {
+                    is JSONObject -> it.toAnyMap()
+                    JSONObject.NULL -> null
+                    else -> it
+                }
+            }
+            JSONObject.NULL -> null
+            else -> v
+        }
+    }
+    return out
+}
+
+private suspend fun loadPublicJsonArray(context: android.content.Context, path: String, arrayKey: String): StudyDocs =
+    withContext(Dispatchers.IO) {
+        val base = AppConfig.resolve(context).trimEnd('/')
+        val req = Request.Builder().url(base + path).get().header("Accept", "application/json").build()
+        studyHttp.newCall(req).execute().use { res ->
+            val body = res.body?.string().orEmpty()
+            if (!res.isSuccessful) error("HTTP ${res.code}")
+            val arr = JSONObject(body).optJSONArray(arrayKey) ?: JSONArray()
+            val ids = mutableListOf<String>()
+            val rows = mutableListOf<Map<String, Any?>>()
+            for (i in 0 until arr.length()) {
+                val o = arr.optJSONObject(i) ?: continue
+                val id = o.optString("id").ifBlank { o.optString("_id") }
+                ids.add(id)
+                rows.add(o.toAnyMap())
+            }
+            StudyDocs(ids, rows)
+        }
+    }
 
 /**
  * Reads a collection from the requested source. [com.google.firebase.firestore.Source.CACHE]
@@ -115,6 +165,7 @@ private suspend fun loadDocs(
 @OptIn(ExperimentalMaterial3Api::class)
 @Composable
 fun FeedScreen(api: Api, onBack: () -> Unit) {
+    val context = LocalContext.current
     var posts by remember { mutableStateOf<List<Map<String, Any?>>>(emptyList()) }
     var ids by remember { mutableStateOf<List<String>>(emptyList()) }
     var loading by remember { mutableStateOf(true) }
@@ -136,7 +187,15 @@ fun FeedScreen(api: Api, onBack: () -> Unit) {
             loading = false
         }
         if (fresh == null && posts.isEmpty()) {
-            error = "Couldn't load the feed. Check your internet."
+            // Fallback: public server feed (works even when Firestore client rules block reads).
+            val remote = runCatching { loadPublicJsonArray(context, "/feed/public", "items") }.getOrNull()
+            if (remote != null && remote.rows.isNotEmpty()) {
+                ids = remote.ids
+                posts = remote.rows
+                error = ""
+            } else {
+                error = "Couldn't load the feed. Check your internet."
+            }
         }
         loading = false
     }
@@ -188,10 +247,19 @@ fun FeedScreen(api: Api, onBack: () -> Unit) {
                             videoUrl = (data["videoUrl"] as? String),
                             moreDetails = (data["moreDetails"] as? String),
                             category = (data["category"] as? String ?: "announcement"),
-                            likes = ((data["likes"] as? List<String>).orEmpty()),
-                            comments = ((data["comments"] as? List<Map<String, String>>).orEmpty()),
-                            liked = ((data["likes"] as? List<String>).orEmpty()).contains(uid),
-                            onLike = { like(ids[i], ((data["likes"] as? List<String>).orEmpty()).contains(uid)) },
+                            likes = ((data["likes"] as? List<*>).orEmpty().filterIsInstance<String>()),
+                            comments = ((data["comments"] as? List<*>).orEmpty().mapNotNull { c ->
+                                (c as? Map<*, *>)?.let { m ->
+                                    mapOf(
+                                        "name" to String(m["name"] ?: ""),
+                                        "userId" to String(m["userId"] ?: ""),
+                                        "text" to String(m["text"] ?: ""),
+                                        "timestamp" to String(m["timestamp"] ?: "")
+                                    )
+                                }
+                            }),
+                            liked = ((data["likes"] as? List<*>).orEmpty().filterIsInstance<String>()).contains(uid),
+                            onLike = { like(ids[i], ((data["likes"] as? List<*>).orEmpty().filterIsInstance<String>()).contains(uid)) },
                             onComment = { text ->
                                 scope.launch {
                                     runCatching {
@@ -777,7 +845,18 @@ fun PapersScreen(api: Api, onBack: () -> Unit) {
             loading = false
         }
         if (fresh == null && papers.isEmpty()) {
-            error = "Couldn't load. Check your internet."
+            // Fallback: public server list (works even when Firestore client rules block reads).
+            val remote = runCatching {
+                val docs = loadPublicJsonArray(context, "/papers/public", if (tab == "papers") "papers" else "guides")
+                docs
+            }.getOrNull()
+            if (remote != null && remote.rows.isNotEmpty()) {
+                ids = remote.ids
+                papers = remote.rows
+                error = ""
+            } else {
+                error = "Couldn't load. Check your internet."
+            }
         }
         loading = false
     }
