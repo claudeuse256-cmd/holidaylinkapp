@@ -1,13 +1,21 @@
 package org.holidaylink.app.ui
 
+import androidx.compose.animation.core.Spring
+import androidx.compose.animation.core.animateIntOffsetAsState
+import androidx.compose.animation.core.snap
+import androidx.compose.animation.core.spring
 import androidx.compose.foundation.background
+import androidx.compose.foundation.border
 import androidx.compose.foundation.clickable
+import androidx.compose.foundation.gestures.awaitEachGesture
+import androidx.compose.foundation.gestures.awaitFirstDown
 import androidx.compose.foundation.layout.*
 import androidx.compose.foundation.shape.CircleShape
 import androidx.compose.foundation.shape.RoundedCornerShape
 import androidx.compose.material.icons.Icons
 import androidx.compose.material.icons.filled.Call
 import androidx.compose.material.icons.filled.CallEnd
+import androidx.compose.material.icons.filled.Cameraswitch
 import androidx.compose.material.icons.filled.Mic
 import androidx.compose.material.icons.filled.MicOff
 import androidx.compose.material.icons.filled.PictureInPictureAlt
@@ -28,12 +36,18 @@ import androidx.compose.runtime.*
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.draw.clip
+import androidx.compose.ui.geometry.Offset
+import androidx.compose.ui.graphics.Brush
 import androidx.compose.ui.graphics.Color
 import androidx.compose.ui.graphics.vector.ImageVector
+import androidx.compose.ui.input.pointer.pointerInput
 import androidx.compose.ui.platform.LocalContext
+import androidx.compose.ui.platform.LocalDensity
 import androidx.compose.ui.text.font.FontWeight
 import androidx.compose.ui.text.style.TextOverflow
+import androidx.compose.ui.unit.IntOffset
 import androidx.compose.ui.unit.dp
+import androidx.compose.ui.unit.sp
 import androidx.compose.ui.viewinterop.AndroidView
 import kotlinx.coroutines.delay
 import kotlinx.coroutines.launch
@@ -44,6 +58,7 @@ import org.webrtc.EglBase
 import org.webrtc.RendererCommon
 import org.webrtc.SurfaceViewRenderer
 import org.webrtc.VideoTrack
+import kotlin.math.roundToInt
 
 /**
  * WhatsApp-style call surface: full-bleed remote video (or avatar for audio), a small
@@ -58,7 +73,9 @@ fun CallScreen(
     kind: String,
     incoming: Boolean,
     onClose: () -> Unit,
-    onMinimize: () -> Unit = {}
+    onMinimize: () -> Unit = {},
+    /** Answered straight from the notification's "Answer" button: pick up as soon as this opens. */
+    startAnswered: Boolean = false
 ) {
     // Renderers sample the camera/decoder textures, so they have to live in the same EGL
     // share group as the capturer and codecs — a private EglBase here rendered black frames.
@@ -105,6 +122,8 @@ fun CallScreen(
     var answered by remember { mutableStateOf(!incoming) }
     var seconds by remember { mutableIntStateOf(0) }
     var permissionNote by remember { mutableStateOf("") }
+    var mirrorSelf by remember { mutableStateOf(manager.cameraFrontFacing) }
+    val haptics = rememberHaptics()
 
     val state = when {
         signal == "declined" || signal == "ended" || signal == "missed" -> signal
@@ -114,6 +133,7 @@ fun CallScreen(
         else -> signal
     }
 
+    var acceptStarted by remember { mutableStateOf(false) }
     val callPermissions = androidx.activity.compose.rememberLauncherForActivityResult(
         androidx.activity.result.contract.ActivityResultContracts.RequestMultiplePermissions()
     ) { granted ->
@@ -121,8 +141,32 @@ fun CallScreen(
             answered = true
             manager.accept(callId, kind)
         } else {
+            acceptStarted = false
             permissionNote = "Allow the microphone${if (kind == "video") " and camera" else ""} in Settings to answer calls."
         }
+    }
+    val beginAccept: () -> Unit = {
+        if (!acceptStarted) {
+            acceptStarted = true
+            // Answering must ask for the microphone (and camera) too: without it the callee
+            // joins silently and hears nothing.
+            val needed = buildList {
+                add(android.Manifest.permission.RECORD_AUDIO)
+                if (kind == "video") add(android.Manifest.permission.CAMERA)
+            }.filter {
+                androidx.core.content.ContextCompat.checkSelfPermission(context, it) !=
+                    android.content.pm.PackageManager.PERMISSION_GRANTED
+            }
+            if (needed.isEmpty()) {
+                answered = true
+                manager.accept(callId, kind)
+            } else {
+                callPermissions.launch(needed.toTypedArray())
+            }
+        }
+    }
+    LaunchedEffect(incoming, startAnswered) {
+        if (incoming && startAnswered && !answered) beginAccept()
     }
 
     DisposableEffect(Unit) {
@@ -177,8 +221,8 @@ fun CallScreen(
         val v = remoteView
         if (t != null && v != null) runCatching { t.addSink(v) }
     }
-    LaunchedEffect(sharing, localView) {
-        runCatching { localView?.setMirror(!sharing) }
+    LaunchedEffect(sharing, localView, mirrorSelf) {
+        runCatching { localView?.setMirror(!sharing && mirrorSelf) }
     }
     LaunchedEffect(localTrack, localView) {
         val t = localTrack
@@ -279,7 +323,7 @@ fun CallScreen(
         }
 
         Column(
-            Modifier.fillMaxSize().padding(28.dp),
+            Modifier.fillMaxSize().padding(horizontal = 16.dp, vertical = 28.dp),
             horizontalAlignment = Alignment.CenterHorizontally
         ) {
             Spacer(Modifier.height(36.dp))
@@ -324,36 +368,25 @@ fun CallScreen(
                         onClose()
                     }
                     CircleAction(Color(0xFF16A34A), Icons.Default.Call, "Answer") {
-                        // Answering must ask for the microphone (and camera) too: without it
-                        // the callee joins silently and hears nothing.
-                        val needed = buildList {
-                            add(android.Manifest.permission.RECORD_AUDIO)
-                            if (kind == "video") add(android.Manifest.permission.CAMERA)
-                        }.filter {
-                            androidx.core.content.ContextCompat.checkSelfPermission(context, it) !=
-                                android.content.pm.PackageManager.PERMISSION_GRANTED
-                        }
-                        if (needed.isEmpty()) {
-                            answered = true
-                            manager.accept(callId, kind)
-                        } else {
-                            callPermissions.launch(needed.toTypedArray())
-                        }
+                        beginAccept()
                     }
                 }
             } else {
                 Row(
-                    horizontalArrangement = Arrangement.spacedBy(16.dp),
+                    horizontalArrangement = Arrangement.spacedBy(
+                        if (kind == "video") 6.dp else 16.dp,
+                        Alignment.CenterHorizontally
+                    ),
                     verticalAlignment = Alignment.CenterVertically
                 ) {
-                    FilledIconButton(onClick = { muted = !muted; manager.toggleMute(muted) }) {
+                    FilledIconButton(onClick = { muted = !muted; manager.toggleMute(muted); haptics.tick() }) {
                         Icon(
                             if (muted) Icons.Default.MicOff else Icons.Default.Mic,
                             if (muted) "Unmute" else "Mute",
                             tint = Color.White
                         )
                     }
-                    FilledIconButton(onClick = { speaker = !speaker; manager.setSpeaker(speaker) }) {
+                    FilledIconButton(onClick = { speaker = !speaker; manager.setSpeaker(speaker); haptics.tick() }) {
                         Icon(
                             if (speaker) Icons.Default.VolumeUp else Icons.Default.VolumeOff,
                             "Speaker",
@@ -361,6 +394,29 @@ fun CallScreen(
                         )
                     }
                     if (kind == "video") {
+                        FilledIconButton(onClick = { camera = !camera; manager.toggleCamera(camera); haptics.tick() }) {
+                            Icon(
+                                if (camera) Icons.Default.Videocam else Icons.Default.VideocamOff,
+                                "Camera",
+                                tint = Color.White
+                            )
+                        }
+                        // Front <-> back without reconnecting; the self-preview mirror follows the lens.
+                        FilledIconButton(
+                            onClick = {
+                                if (manager.switchCamera()) {
+                                    mirrorSelf = manager.cameraFrontFacing
+                                    haptics.tick()
+                                }
+                            },
+                            enabled = camera && !sharing
+                        ) {
+                            Icon(
+                                Icons.Default.Cameraswitch,
+                                "Switch camera",
+                                tint = if (camera && !sharing) Color.White else Color.White.copy(alpha = 0.4f)
+                            )
+                        }
                         FilledIconButton(onClick = {
                             if (sharing) {
                                 manager.stopScreenShare()
@@ -373,13 +429,6 @@ fun CallScreen(
                             Icon(
                                 if (sharing) Icons.Default.StopScreenShare else Icons.Default.ScreenShare,
                                 if (sharing) "Stop sharing screen" else "Share screen",
-                                tint = Color.White
-                            )
-                        }
-                        FilledIconButton(onClick = { camera = !camera; manager.toggleCamera(camera) }) {
-                            Icon(
-                                if (camera) Icons.Default.Videocam else Icons.Default.VideocamOff,
-                                "Camera",
                                 tint = Color.White
                             )
                         }
@@ -448,56 +497,196 @@ private fun statusLabel(
 }
 
 /**
- * The floating bar shown after minimising a call. It stays above the normal app UI and
- * brings the call back with one tap; the end button hangs up without reopening the screen.
+ * The floating bubble shown after minimising a call. It sits above the normal app UI,
+ * can be dragged anywhere and snaps to the nearest side when released, shows the live
+ * call timer and mute state, reopens the full call on tap and hangs up from its red corner.
  */
 @Composable
-fun MinimizedCallBar(user: User, onOpen: () -> Unit, onEnd: () -> Unit) {
-    Surface(
-        modifier = Modifier
-            .fillMaxWidth()
-            .statusBarsPadding()
-            .padding(horizontal = 12.dp, vertical = 10.dp),
-        shape = RoundedCornerShape(18.dp),
-        color = MaterialTheme.colorScheme.surfaceContainerHigh,
-        tonalElevation = 6.dp,
-        shadowElevation = 8.dp
-    ) {
-        Row(
-            Modifier
-                .fillMaxWidth()
-                .clickable(onClick = onOpen)
-                .padding(start = 14.dp, end = 4.dp, top = 8.dp, bottom = 8.dp),
-            verticalAlignment = Alignment.CenterVertically
-        ) {
+fun MinimizedCallBubble(
+    manager: CallManager,
+    user: User,
+    kind: String,
+    onOpen: () -> Unit,
+    onEnd: () -> Unit
+) {
+    val density = LocalDensity.current
+    val bubbleW = with(density) { 82.dp.toPx() }
+    val bubbleH = with(density) { 98.dp.toPx() }
+    val edge = with(density) { 10.dp.toPx() }
+    val topGap = with(density) { 16.dp.toPx() }
+    val endZone = with(density) { 26.dp.toPx() }
+
+    var posX by remember { mutableFloatStateOf(0f) }
+    var posY by remember { mutableFloatStateOf(0f) }
+    var placed by remember { mutableStateOf(false) }
+    var dragging by remember { mutableStateOf(false) }
+    var seconds by remember { mutableIntStateOf(manager.elapsedSeconds()) }
+    var muted by remember { mutableStateOf(manager.muted) }
+    // Gestures outlive a frame: always call the newest callbacks.
+    val openCb by rememberUpdatedState(onOpen)
+    val endCb by rememberUpdatedState(onEnd)
+
+    LaunchedEffect(Unit) {
+        while (true) {
+            delay(500)
+            seconds = manager.elapsedSeconds()
+            muted = manager.muted
+        }
+    }
+
+    BoxWithConstraints(Modifier.fillMaxSize()) {
+        val containerW = constraints.maxWidth.toFloat()
+        val containerH = constraints.maxHeight.toFloat()
+        val xMin = edge
+        val xMax = (containerW - bubbleW - edge).coerceAtLeast(xMin)
+        val yMin = topGap
+        val yMax = (containerH - bubbleH - edge).coerceAtLeast(yMin)
+
+        // First layout: park it on the trailing side, just under the status bar. After a
+        // rotation or keyboard change, pull it back inside the new bounds.
+        LaunchedEffect(containerW, containerH) {
+            if (!placed) {
+                placed = true
+                posX = xMax
+                posY = yMin
+            } else {
+                posX = posX.coerceIn(xMin, xMax)
+                posY = posY.coerceIn(yMin, yMax)
+            }
+        }
+
+        if (placed) {
+            val animated by animateIntOffsetAsState(
+                targetValue = IntOffset(posX.roundToInt(), posY.roundToInt()),
+                animationSpec = if (dragging) snap() else spring(
+                    dampingRatio = Spring.DampingRatioNoBouncy,
+                    stiffness = Spring.StiffnessMediumLow,
+                    visibilityThreshold = IntOffset(1, 1)
+                )
+            )
             Box(
-                Modifier.size(36.dp).clip(CircleShape)
-                    .background(MaterialTheme.colorScheme.primary),
-                contentAlignment = Alignment.Center
+                Modifier
+                    .offset { IntOffset(animated.x, animated.y) }
+                    .size(82.dp, 98.dp)
+                    .pointerInput(containerW, containerH) {
+                        awaitEachGesture {
+                            val down = awaitFirstDown(requireUnconsumed = false)
+                            val onEndCorner = down.position.x >= size.width - endZone &&
+                                down.position.y <= endZone
+                            var moved = 0f
+                            var isDragging = false
+                            var released = false
+                            while (!released) {
+                                val event = awaitPointerEvent()
+                                val change = event.changes.firstOrNull { it.id == down.id }
+                                if (change == null) {
+                                    released = true
+                                    break
+                                }
+                                if (!change.pressed) {
+                                    released = true
+                                    if (!isDragging) {
+                                        if (onEndCorner) endCb() else openCb()
+                                    } else {
+                                        // Snap to whichever side is closer.
+                                        val centre = posX + bubbleW / 2f
+                                        posX = if (centre < containerW / 2f) xMin else xMax
+                                        posY = posY.coerceIn(yMin, yMax)
+                                        dragging = false
+                                    }
+                                } else {
+                                    val delta = change.position - change.previousPosition
+                                    moved += delta.getDistance()
+                                    if (!isDragging && moved > viewConfiguration.touchSlop) {
+                                        isDragging = true
+                                        dragging = true
+                                    }
+                                    if (isDragging) {
+                                        change.consume()
+                                        posX = (posX + delta.x).coerceIn(xMin, xMax)
+                                        posY = (posY + delta.y).coerceIn(yMin, yMax)
+                                    }
+                                }
+                            }
+                            if (isDragging) dragging = false
+                        }
+                    }
             ) {
-                Icon(
-                    Icons.Default.Call,
-                    contentDescription = null,
-                    tint = MaterialTheme.colorScheme.onPrimary,
-                    modifier = Modifier.size(18.dp)
-                )
-            }
-            Spacer(Modifier.width(12.dp))
-            Column(Modifier.weight(1f)) {
-                Text(
-                    user.displayName,
-                    maxLines = 1,
-                    overflow = TextOverflow.Ellipsis,
-                    fontWeight = FontWeight.SemiBold
-                )
-                Text(
-                    "Call in progress · tap to return",
-                    style = MaterialTheme.typography.labelSmall,
-                    color = MaterialTheme.colorScheme.onSurfaceVariant
-                )
-            }
-            IconButton(onClick = onEnd) {
-                Icon(Icons.Default.CallEnd, "End call", tint = Color(0xFFD32F2F))
+                Box(
+                    Modifier
+                        .fillMaxSize()
+                        .clip(RoundedCornerShape(20.dp))
+                        .background(
+                            if (kind == "video") Brush.linearGradient(
+                                listOf(Color(0xFF312E81), Color(0xFF1D4ED8), Color(0xFF0EA5E9))
+                            ) else Brush.linearGradient(
+                                listOf(Color(0xFF1D4ED8), Color(0xFF1E3A8A))
+                            )
+                        )
+                        .border(2.dp, Color.White.copy(alpha = 0.92f), RoundedCornerShape(20.dp)),
+                    contentAlignment = Alignment.Center
+                ) {
+                    Column(horizontalAlignment = Alignment.CenterHorizontally) {
+                        Box(
+                            Modifier.size(40.dp).clip(CircleShape).background(Color(0xFF0EA5E9)),
+                            contentAlignment = Alignment.Center
+                        ) {
+                            Text(
+                                user.displayName.trim().take(1).uppercase().ifBlank { "?" },
+                                color = Color.White,
+                                fontWeight = FontWeight.Bold,
+                                fontSize = 17.sp
+                            )
+                        }
+                        Spacer(Modifier.height(6.dp))
+                        Text(
+                            "%d:%02d".format(seconds / 60, seconds % 60),
+                            color = Color.White,
+                            fontSize = 10.sp,
+                            fontWeight = FontWeight.Bold,
+                            modifier = Modifier
+                                .clip(RoundedCornerShape(7.dp))
+                                .background(Color(0x66020817))
+                                .padding(horizontal = 6.dp, vertical = 1.dp)
+                        )
+                    }
+                }
+                // Mute state, top-left.
+                Box(
+                    Modifier
+                        .align(Alignment.TopStart)
+                        .offset(x = (-6).dp, y = (-6).dp)
+                        .size(22.dp)
+                        .clip(CircleShape)
+                        .background(Color(0xFF111827))
+                        .border(1.5.dp, Color.White, CircleShape),
+                    contentAlignment = Alignment.Center
+                ) {
+                    Icon(
+                        if (muted) Icons.Default.MicOff else Icons.Default.Mic,
+                        contentDescription = if (muted) "Muted" else "Microphone on",
+                        tint = Color.White,
+                        modifier = Modifier.size(11.dp)
+                    )
+                }
+                // Hang up, top-right. Tapping this corner of the bubble ends the call.
+                Box(
+                    Modifier
+                        .align(Alignment.TopEnd)
+                        .offset(x = 6.dp, y = (-6).dp)
+                        .size(24.dp)
+                        .clip(CircleShape)
+                        .background(Color(0xFFE11D48))
+                        .border(1.5.dp, Color.White, CircleShape),
+                    contentAlignment = Alignment.Center
+                ) {
+                    Icon(
+                        Icons.Default.CallEnd,
+                        contentDescription = "End call",
+                        tint = Color.White,
+                        modifier = Modifier.size(12.dp)
+                    )
+                }
             }
         }
     }

@@ -317,6 +317,8 @@ object FirestoreChat {
         val replyToBody: String? = null,
         val replyToName: String? = null,
         val audioBlob: String? = null,
+        /** Comma-separated 0-100 amplitude envelope sampled while recording the voice note. */
+        val waveform: String? = null,
         val edited: Boolean = false,
         /** Set by the recipient's device when the message reaches it (double grey tick). */
         val delivered: Boolean = false,
@@ -362,6 +364,7 @@ object FirestoreChat {
                             replyToBody = d.getString("replyToBody"),
                             replyToName = d.getString("replyToName"),
                             audioBlob = d.getString("audioBlob"),
+                            waveform = d.getString("waveform"),
                             edited = d.getBoolean("edited") == true,
                             delivered = d.getBoolean("delivered") == true,
                             reactions = parseReactions(d.get("reactions")),
@@ -395,6 +398,7 @@ object FirestoreChat {
         replyToBody: String? = null,
         replyToName: String? = null,
         audioBlob: String? = null,
+        waveform: String? = null,
         /** Fixed id for the stored message (used by scheduled messages so a retry cannot duplicate it). */
         messageId: String? = null,
         /** Called when the SERVER has confirmed the message (used for the "sent" sound). */
@@ -422,6 +426,7 @@ object FirestoreChat {
         replyToName?.let { data["replyToName"] = it }
         // Voice blobs live in Firestore (no Storage): 60s cap keeps docs < 1 MiB.
         audioBlob?.let { data["audioBlob"] = it }
+        waveform?.takeIf { it.isNotBlank() }?.let { data["waveform"] = it }
         if (viewOnce) data["viewOnce"] = true
         if (ttlSeconds > 0) {
             data["expiresAt"] = Timestamp(now.seconds + ttlSeconds.coerceIn(5, 7 * 24 * 3600), 0)

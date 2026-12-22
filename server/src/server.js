@@ -559,6 +559,7 @@ app.post('/push/send', async (req, res) => {
   let type = String(req.body.type || '') === 'call' ? 'call' : 'message';
   let title = String(req.body.title || '').slice(0, 120);
   let body = preview;
+  let callKind = '';
 
   try {
     if (callId) {
@@ -568,8 +569,9 @@ app.post('/push/send', async (req, res) => {
       const callee = call.get('calleeId');
       if (callee) recipients = [callee];
       type = 'call';
+      callKind = String(call.get('kind') || '') === 'video' ? 'video' : 'audio';
       if (!title) title = await displayName(sender.uid);
-      if (!body) body = String(call.get('kind') || '') === 'video' ? 'Incoming video call' : 'Incoming audio call';
+      if (!body) body = callKind === 'video' ? 'Incoming video call' : 'Incoming audio call';
     } else {
       const chat = await db().collection('chats').doc(chatId).get();
       if (!chat.exists) return res.status(404).json({ error: 'CHAT_NOT_FOUND' });
@@ -600,6 +602,7 @@ app.post('/push/send', async (req, res) => {
     body,
     chatId: chatId || '',
     callId: callId || '',
+    kind: callKind,
     senderName: await displayName(sender.uid),
     senderPhoto,
     // NOT `from`: that is a reserved word in FCM data messages and makes Firebase reject
@@ -1383,6 +1386,10 @@ app.get('/videos/public', async (_req, res) => {
 });
 
 // ---------------------------------------------------------------- public link previews (for web share pages / deep links)
+// How many group members the share page shows as a preview. Kept small so one preview
+// never turns a large group into dozens of Firestore reads.
+const LINK_PREVIEW_MEMBERS = 6;
+
 app.get('/link-preview/user/:id', async (req, res) => {
   try {
     const id = String(req.params.id || '').trim();
@@ -1395,7 +1402,17 @@ app.get('/link-preview/user/:id', async (req, res) => {
     if (!snap.exists) return res.status(404).json({ error: 'NOT_FOUND' });
     const d = snap.data() || {};
     if (d.banned === true) return res.status(404).json({ error: 'NOT_FOUND' });
-    res.json({ id: snap.id, name: String(d.name || d.displayName || 'HolidayLink user'), username: String(d.username || ''), about: String(d.about || d.bio || ''), photo: String(d.profilePic || d.photo || '') });
+    const photo = String(d.profilePic || d.photoURL || d.avatarUrl || d.photo || '').trim();
+    // Banner: a picture (ImgBB) or a short live video/GIF (Cloudinary), set in the app.
+    const banner = String(d.bannerUrl || d.banner || '').trim();
+    res.json({
+      id: snap.id,
+      name: String(d.name || d.displayName || 'HolidayLink user'),
+      username: String(d.username || ''),
+      about: String(d.about || d.bio || ''),
+      photo: /^https:\/\//i.test(photo) ? photo : '',
+      banner: /^https:\/\//i.test(banner) && banner.length < 900 ? banner : ''
+    });
   } catch (e) { res.status(500).json({ error: 'FAILED' }); }
 });
 
@@ -1411,8 +1428,37 @@ app.get('/link-preview/group/:id', async (req, res) => {
     if (!snap.exists) return res.status(404).json({ error: 'NOT_FOUND' });
     const d = snap.data() || {};
     if (d.isGroup !== true) return res.status(404).json({ error: 'NOT_FOUND' });
-    const users = Array.isArray(d.users) ? d.users : [];
-    res.json({ id: snap.id, name: String(d.groupName || d.name || 'HolidayLink group'), about: String(d.groupDescription || d.description || ''), photo: String(d.groupPhoto || d.photo || ''), memberCount: users.length, inviteCode: String(d.inviteCode || '') });
+    const users = (Array.isArray(d.users) ? d.users : []).filter((u) => typeof u === 'string');
+    const previewIds = users.slice(0, LINK_PREVIEW_MEMBERS);
+    let members = [];
+    try {
+      const refs = previewIds.map((uid) => db().collection('users').doc(uid));
+      const docs = refs.length ? await db().getAll(...refs) : [];
+      members = docs.filter((doc) => doc.exists).map((doc) => {
+        const u = doc.data() || {};
+        if (u.banned === true) return null;
+        const pic = String(u.profilePic || u.photoURL || u.avatarUrl || '').trim();
+        const visible = String(u.privacy_profilePhoto || 'everyone') === 'everyone';
+        return {
+          id: doc.id,
+          name: String(u.name || u.displayName || 'HolidayLink user'),
+          photo: visible && /^https:\/\//i.test(pic) ? pic : '',
+          online: u.online === true
+        };
+      }).filter(Boolean);
+    } catch { members = []; }
+    const photo = String(d.groupPic || d.groupPhoto || d.photoURL || d.groupIcon || d.photo || '').trim();
+    res.json({
+      id: snap.id,
+      name: String(d.groupName || d.name || 'HolidayLink group'),
+      about: String(d.groupDescription || d.description || ''),
+      photo: /^https:\/\//i.test(photo) ? photo : '',
+      memberCount: users.length,
+      members,
+      // True only when every member was read, so the page can trust the online count.
+      memberPreviewComplete: users.length > 0 && users.length <= members.length,
+      inviteCode: String(d.inviteCode || '')
+    });
   } catch (e) { res.status(500).json({ error: 'FAILED' }); }
 });
 

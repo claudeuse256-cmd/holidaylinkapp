@@ -134,6 +134,7 @@ import androidx.compose.runtime.setValue
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.draw.clip
+import androidx.compose.ui.draw.clipToBounds
 import androidx.compose.ui.graphics.Color
 import androidx.compose.ui.graphics.asImageBitmap
 import androidx.compose.ui.input.pointer.pointerInput
@@ -294,6 +295,10 @@ fun ChatScreen(
     var recPaused by remember { mutableStateOf(false) }
     var voiceListenOnce by remember { mutableStateOf(false) }
     var holding by remember { mutableStateOf(false) }
+    /** 0..1 progress of sliding the mic button left towards cancelling (drives the hint). */
+    var recordDrag by remember { mutableFloatStateOf(0f) }
+    /** 0..1 progress of dragging the mic button up towards the 57dp lock distance. */
+    var lockDrag by remember { mutableFloatStateOf(0f) }
 
     val title = peerUser?.displayName?.takeIf { it.isNotBlank() }
         ?: chat.peer?.displayName?.takeIf { it.isNotBlank() }
@@ -863,7 +868,8 @@ fun ChatScreen(
                 recLocked = true
                 recPaused = false
                 holding = false
-                ChatSounds.playRecordStart(appContext)
+                recordDrag = 0f
+                lockDrag = 0f
             } else {
                 scope.launch { snackbar.showSnackbar("The microphone is unavailable right now.") }
             }
@@ -880,7 +886,8 @@ fun ChatScreen(
                 amplitude = 0
                 recLocked = locked
                 recPaused = false
-                ChatSounds.playRecordStart(appContext)
+                recordDrag = 0f
+                lockDrag = 0f
             } else {
                 scope.launch { snackbar.showSnackbar("The microphone is unavailable right now.") }
             }
@@ -895,14 +902,16 @@ fun ChatScreen(
         recLocked = false
         recPaused = false
         amplitude = 0
+        recordDrag = 0f
+        lockDrag = 0f
         val clip = active.stop()
-        if (clip == null) {
-            ChatSounds.playRecordStop(appContext)
-            if (sendIt) scope.launch { snackbar.showSnackbar("Hold to record, or slide up to lock") }
+        // Telegram drops anything below 0.7s as "too short" instead of sending a blip.
+        if (clip == null || (sendIt && clip.durationMs < 700L)) {
+            clip?.file?.delete()
+            if (sendIt) scope.launch { snackbar.showSnackbar("Voice message too short — hold to record") }
             return
         }
         if (!sendIt) {
-            ChatSounds.playRecordStop(appContext)
             runCatching { clip.file.delete() }
             return
         }
@@ -919,6 +928,7 @@ fun ChatScreen(
                     kind = "voice",
                     durationMs = clip.durationMs,
                     audioBlob = blob,
+                    waveform = clip.waveform,
                     viewOnce = voiceListenOnce,
                     ttlSeconds = selfDestructSecs,
                     replyToId = reply?.id,
@@ -1208,6 +1218,8 @@ fun ChatScreen(
                     recording = recording,
                     recordingMs = recordingMs,
                     amplitude = amplitude,
+                    recordDrag = recordDrag,
+                    lockDrag = lockDrag,
                     recLocked = recLocked,
                     recPaused = recorder?.paused == true,
                     listenOnce = voiceListenOnce,
@@ -1220,6 +1232,8 @@ fun ChatScreen(
                         holding = recorder != null
                     },
                     onReleaseHold = {
+                        recordDrag = 0f
+                        lockDrag = 0f
                         if (holding && recorder != null && !recLocked) {
                             holding = false
                             finishRecording(sendIt = true)
@@ -1231,15 +1245,20 @@ fun ChatScreen(
                         if (recorder != null && !recLocked) {
                             recLocked = true
                             holding = false
-                            ChatSounds.playRecordLock(appContext)
+                            recordDrag = 0f
+                            lockDrag = 0f
                         }
                     },
                     onSlideCancel = {
+                        recordDrag = 0f
+                        lockDrag = 0f
                         if (recorder != null && !recLocked) {
                             holding = false
                             finishRecording(sendIt = false)
                         }
                     },
+                    onRecordDrag = { recordDrag = it },
+                    onLockDrag = { lockDrag = it },
                     onStopRecording = { finishRecording(sendIt = true) },
                     onCancelRecording = { finishRecording(sendIt = false) },
                     onTogglePause = {
@@ -1579,7 +1598,8 @@ fun ChatScreen(
                                                     fileName = fwd.fileName,
                                                     kind = fwd.type,
                                                     durationMs = fwd.durationMs,
-                                                    audioBlob = fwd.audioBlob
+                                                    audioBlob = fwd.audioBlob,
+                                                    waveform = fwd.waveform
                                                 )
                                             }.onSuccess { snackbar.showSnackbar("Forwarded") }
                                                 .onFailure { snackbar.showSnackbar("Couldn't forward") }
@@ -1676,6 +1696,7 @@ fun ChatScreen(
             imageUrl = onceTarget.imageUrl,
             fileUrl = onceTarget.fileUrl,
             audioBlob = onceTarget.audioBlob,
+            audioWaveform = onceTarget.waveform,
             audioId = onceTarget.id,
             onClose = {
                 viewOnceTarget = null
@@ -2022,7 +2043,8 @@ private fun FsMessageBubble(
                     BlobVoicePlayer(
                         messageId = message.id,
                         blob = message.audioBlob,
-                        name = message.fileName ?: "Voice message (${formatDuration(message.durationMs ?: 0L)})"
+                        name = message.fileName ?: "Voice message (${formatDuration(message.durationMs ?: 0L)})",
+                        waveform = message.waveform
                     )
                     Spacer(Modifier.height(6.dp))
                     if (message.text.isNotBlank()) {
@@ -2556,9 +2578,11 @@ private fun VoicePlayer(filePath: String? = null, streamUrl: String? = null, nam
             }
         }
     }
+    // Real amplitude envelope recorded with the clip; clips sent before waveforms were stored
+    // fall back to a flat quiet line rather than an invented pattern.
     val bars = remember(waveform, key) {
-        val parsed = waveform.orEmpty().split(',').mapNotNull { it.trim().toIntOrNull()?.coerceIn(2, 100) }
-        if (parsed.isNotEmpty()) parsed else List(32) { i -> 18 + ((i * 7) % 55) }
+        val parsed = waveform.orEmpty().split(',').mapNotNull { it.trim().toIntOrNull()?.coerceIn(0, 100) }
+        if (parsed.isNotEmpty()) parsed else List(32) { 10 }
     }
     Row(Modifier.fillMaxWidth().clip(RoundedCornerShape(12.dp)).padding(horizontal = 10.dp, vertical = 8.dp), verticalAlignment = Alignment.CenterVertically) {
         IconButton(onClick = {
@@ -2704,6 +2728,7 @@ private fun SecureViewOnceDialog(
     imageUrl: String?,
     fileUrl: String?,
     audioBlob: String? = null,
+    audioWaveform: String? = null,
     audioId: String = "",
     onClose: () -> Unit
 ) {
@@ -2732,7 +2757,8 @@ private fun SecureViewOnceDialog(
                         BlobVoicePlayer(
                             messageId = "once-$audioId",
                             blob = audioBlob,
-                            name = "View-once voice note"
+                            name = "View-once voice note",
+                            waveform = audioWaveform
                         )
                     }
                     Spacer(Modifier.height(12.dp))
@@ -2819,6 +2845,8 @@ private fun ChatComposer(
     recording: Boolean,
     recordingMs: Long,
     amplitude: Int,
+    recordDrag: Float,
+    lockDrag: Float,
     recLocked: Boolean,
     recPaused: Boolean,
     listenOnce: Boolean,
@@ -2830,6 +2858,8 @@ private fun ChatComposer(
     onReleaseHold: () -> Unit,
     onSlideLock: () -> Unit,
     onSlideCancel: () -> Unit,
+    onRecordDrag: (Float) -> Unit,
+    onLockDrag: (Float) -> Unit,
     onStopRecording: () -> Unit,
     onCancelRecording: () -> Unit,
     onTogglePause: () -> Unit
@@ -2860,12 +2890,14 @@ private fun ChatComposer(
             }
             Spacer(Modifier.height(6.dp))
         }
+        Box(Modifier.fillMaxWidth()) {
         Row(verticalAlignment = Alignment.Bottom) {
             if (recording) {
                 RecordingBar(
                     modifier = Modifier.weight(1f),
                     recordingMs = recordingMs,
                     amplitude = amplitude,
+                    recordDrag = recordDrag,
                     recLocked = recLocked,
                     recPaused = recPaused,
                     listenOnce = listenOnce,
@@ -2926,17 +2958,46 @@ private fun ChatComposer(
                     onReleaseHold = onReleaseHold,
                     onSlideLock = onSlideLock,
                     onSlideCancel = onSlideCancel,
-                    onLockedSend = onStopRecording
+                    onDrag = onRecordDrag,
+                    onLockedSend = onStopRecording,
+                    onLockDrag = onLockDrag
                 )
             }
         }
-        if (recording && !recLocked) {
-            Text(
-                "Slide up to lock  •  Slide left to cancel",
-                style = MaterialTheme.typography.labelSmall,
-                color = MaterialTheme.colorScheme.onSurfaceVariant,
-                modifier = Modifier.padding(start = 14.dp, top = 5.dp)
-            )
+            // Telegram floats a "Slide up to lock" pill just above the record button while
+            // holding. It rides down towards the button as the finger moves up and fades away
+            // when the drag is clearly a slide-to-cancel instead.
+            val lockHintAlpha = if (recording && !recLocked) {
+                (1f - lockDrag * 1.7f).coerceIn(0f, 1f) * (1f - recordDrag * 4f).coerceIn(0f, 1f)
+            } else 0f
+            if (lockHintAlpha > 0.01f) {
+                Row(
+                    modifier = Modifier
+                        .align(Alignment.TopEnd)
+                        .offset(x = 0.dp, y = (-44).dp)
+                        .graphicsLayer {
+                            alpha = lockHintAlpha
+                            translationY = lockDrag * 34.dp.toPx()
+                        }
+                        .clip(RoundedCornerShape(50))
+                        .background(MaterialTheme.colorScheme.inverseSurface)
+                        .padding(horizontal = 10.dp, vertical = 6.dp),
+                    verticalAlignment = Alignment.CenterVertically
+                ) {
+                    Icon(
+                        Icons.Default.Lock, null,
+                        Modifier.size(13.dp),
+                        tint = MaterialTheme.colorScheme.inverseOnSurface
+                    )
+                    Spacer(Modifier.width(5.dp))
+                    Text(
+                        "Slide up to lock",
+                        style = MaterialTheme.typography.labelSmall,
+                        fontWeight = FontWeight.SemiBold,
+                        color = MaterialTheme.colorScheme.inverseOnSurface
+                    )
+                }
+            }
         }
     }
 }
@@ -2946,6 +3007,7 @@ private fun RecordingBar(
     modifier: Modifier,
     recordingMs: Long,
     amplitude: Int,
+    recordDrag: Float,
     recLocked: Boolean,
     recPaused: Boolean,
     listenOnce: Boolean,
@@ -2999,15 +3061,17 @@ private fun RecordingBar(
             color = if (recPaused) MaterialTheme.colorScheme.onSurfaceVariant else MaterialTheme.colorScheme.error
         )
         Spacer(Modifier.width(10.dp))
-        // Live amplitude waveform (WhatsApp / Telegram style).
+        // Live amplitude waveform (WhatsApp / Telegram style). Fewer bars fit next to the
+        // cancel hint, so the window is trimmed to what the bar can show without clipping.
+        val maxBars = if (recLocked) 12 else 16
         Row(
-            Modifier.weight(1f).height(32.dp),
+            Modifier.weight(1f).height(32.dp).clipToBounds(),
             verticalAlignment = Alignment.CenterVertically,
-            horizontalArrangement = Arrangement.spacedBy(2.dp)
+            horizontalArrangement = Arrangement.spacedBy(2.dp, Alignment.End)
         ) {
-            val shown = bars.takeLast(26)
+            val shown = bars.takeLast(maxBars)
             if (shown.isEmpty()) {
-                repeat(26) {
+                repeat(maxBars) {
                     Box(
                         Modifier.width(3.dp).height(4.dp).clip(RoundedCornerShape(2.dp))
                             .background(MaterialTheme.colorScheme.primary.copy(alpha = 0.35f))
@@ -3028,6 +3092,37 @@ private fun RecordingBar(
                             )
                     )
                 }
+            }
+        }
+        if (!recLocked) {
+            // Telegram's SlideTextView: the cancel hint lives inside the recording panel and is
+            // visible for the whole hold. It nudges left with the drag and flips to the cancel
+            // colour once releasing would discard the clip.
+            val cancelling = recordDrag >= 0.55f
+            val tint = if (cancelling) MaterialTheme.colorScheme.error
+            else MaterialTheme.colorScheme.onSurfaceVariant
+            Row(
+                verticalAlignment = Alignment.CenterVertically,
+                modifier = Modifier
+                    .padding(start = 6.dp)
+                    .graphicsLayer {
+                        alpha = (1f - recordDrag).coerceIn(0f, 1f)
+                        translationX = -recordDrag * 14.dp.toPx()
+                    }
+            ) {
+                Icon(
+                    Icons.AutoMirrored.Filled.ArrowBack, null,
+                    Modifier.size(12.dp),
+                    tint = tint
+                )
+                Spacer(Modifier.width(2.dp))
+                Text(
+                    if (cancelling) "Release to cancel" else "Slide to cancel",
+                    style = MaterialTheme.typography.labelSmall,
+                    fontWeight = FontWeight.SemiBold,
+                    color = tint,
+                    maxLines = 1
+                )
             }
         }
         if (recLocked) {
@@ -3055,15 +3150,17 @@ private fun RecordingBar(
 }
 
 /**
- * The mic button, WhatsApp/Telegram style:
- *  - press down starts recording immediately (no long-press delay) and the button springs
- *    from 48dp to 64dp with a pulsing ring, vibration and a start blip;
- *  - keep holding to record, release to send;
- *  - slide up past the threshold to lock hands-free (the button turns into Send);
- *  - slide left past the threshold to cancel and discard the clip.
+ * The mic button, modelled on Telegram's ChatActivityEnterView:
+ *  - press down records immediately (no long-press delay) and the button springs from 48dp
+ *    to 64dp with a pulsing ring;
+ *  - release to send (Telegram discards anything under 0.7s as too short);
+ *  - slide up 57dp to lock hands-free: the button turns into Send and trash/pause appear;
+ *  - slide left to cancel: full distance is 35% of the screen width capped at 140dp, the
+ *    hint under the bar fades and slides with the finger, and releasing after sliding past
+ *    55% of that distance cancels instead of sending.
  *
- * pointerInput uses rememberUpdatedState so the same press gesture survives the
- * recomposition that swaps the input bar for the recording bar.
+ * Recording is silent (haptics only). pointerInput uses rememberUpdatedState so the same
+ * press gesture survives the recomposition that swaps the input bar for the recording bar.
  */
 @Composable
 private fun RecordButton(
@@ -3074,18 +3171,23 @@ private fun RecordButton(
     onReleaseHold: () -> Unit,
     onSlideLock: () -> Unit,
     onSlideCancel: () -> Unit,
-    onLockedSend: () -> Unit
+    onDrag: (Float) -> Unit,
+    onLockedSend: () -> Unit,
+    onLockDrag: (Float) -> Unit
 ) {
     val haptics = rememberHaptics()
     val density = androidx.compose.ui.platform.LocalDensity.current
-    val lockPx = remember(density) { with(density) { 64.dp.toPx() } }
-    val cancelPx = remember(density) { with(density) { 110.dp.toPx() } }
+    val screenWidthPx = androidx.compose.ui.platform.LocalConfiguration.current.screenWidthDp * density.density
+    val lockPx = remember(density) { with(density) { 57.dp.toPx() } }
+    val cancelPx = remember(density, screenWidthPx) { minOf(screenWidthPx * 0.35f, with(density) { 140.dp.toPx() }) }
     val lockedState = rememberUpdatedState(locked)
     val pressStartState = rememberUpdatedState(onPressStart)
     val releaseState = rememberUpdatedState(onReleaseHold)
     val slideLockState = rememberUpdatedState(onSlideLock)
     val slideCancelState = rememberUpdatedState(onSlideCancel)
+    val dragState = rememberUpdatedState(onDrag)
     val lockedSendState = rememberUpdatedState(onLockedSend)
+    val lockDragState = rememberUpdatedState(onLockDrag)
 
     val buttonSize by animateDpAsState(
         targetValue = if (recording && !locked) 64.dp else 48.dp,
@@ -3132,8 +3234,14 @@ private fun RecordButton(
                         haptics.longPress()
                         pressStartState.value()
                         val start = down.position
+                        // The button springs 48dp -> 64dp on press, growing left and up from a
+                        // fixed bottom-right corner. Local pointer coordinates drift by that
+                        // growth, so subtract it to keep the 57dp lock distance true to the finger.
+                        val baseW = size.width
+                        val baseH = size.height
                         var lockedNow = false
                         var cancelled = false
+                        var slide = 0f
                         while (true) {
                             val event = awaitPointerEvent()
                             val change = event.changes.firstOrNull { it.id == down.id } ?: break
@@ -3143,22 +3251,38 @@ private fun RecordButton(
                             }
                             change.consume()
                             if (!lockedNow && !cancelled) {
-                                val dx = change.position.x - start.x
-                                val dy = change.position.y - start.y
-                                if (dy < -lockPx) {
-                                    lockedNow = true
-                                    haptics.confirm()
-                                    slideLockState.value()
-                                } else if (dx < -cancelPx) {
+                                val dx = change.position.x - start.x - (size.width - baseW)
+                                val dy = change.position.y - start.y - (size.height - baseH)
+                                slide = (-dx / cancelPx).coerceIn(0f, 1f)
+                                dragState.value(slide)
+                                lockDragState.value((-dy / lockPx).coerceIn(0f, 1f))
+                                if (slide >= 1f) {
                                     cancelled = true
                                     haptics.longPress()
+                                    dragState.value(0f)
+                                    lockDragState.value(0f)
                                     slideCancelState.value()
+                                } else if (-dy >= lockPx && slide <= 0.3f) {
+                                    lockedNow = true
+                                    dragState.value(0f)
+                                    lockDragState.value(0f)
+                                    haptics.confirm()
+                                    slideLockState.value()
                                 }
                             }
                         }
+                        lockDragState.value(0f)
                         if (!lockedNow && !cancelled) {
-                            haptics.confirm()
-                            releaseState.value()
+                            if (slide >= 0.55f) {
+                                // Released while the cancel hint was mostly faded: Telegram cancels.
+                                haptics.longPress()
+                                dragState.value(0f)
+                                slideCancelState.value()
+                            } else {
+                                haptics.confirm()
+                                dragState.value(0f)
+                                releaseState.value()
+                            }
                         }
                     }
                 },

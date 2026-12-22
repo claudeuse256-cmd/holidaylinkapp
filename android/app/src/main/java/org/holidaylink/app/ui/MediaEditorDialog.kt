@@ -68,6 +68,7 @@ import androidx.compose.runtime.mutableStateListOf
 import androidx.compose.runtime.mutableStateOf
 import androidx.compose.runtime.produceState
 import androidx.compose.runtime.remember
+import androidx.compose.runtime.rememberUpdatedState
 import androidx.compose.runtime.setValue
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
@@ -1226,6 +1227,30 @@ private fun EditorVideoPreview(file: File, trimStartMs: Long, trimEndMs: Long) {
     }
 }
 
+private const val TRIM_HANDLE_DP = 20f
+private const val TRIM_MIN_MS = 500L
+
+private data class TrimState(
+    val startMs: Long,
+    val endMs: Long,
+    val durationMs: Long,
+    val onChange: (Long, Long) -> Unit
+)
+
+private class TrimDrag {
+    var handle: Int = NONE
+    var baseStartMs: Long = 0L
+    var baseEndMs: Long = 0L
+    var totalPx: Float = 0f
+
+    companion object {
+        const val NONE = 0
+        const val START = 1
+        const val END = 2
+        const val WINDOW = 3
+    }
+}
+
 @Composable
 private fun TrimFilmstrip(
     file: File,
@@ -1233,8 +1258,9 @@ private fun TrimFilmstrip(
     trimStartMs: Long,
     trimEndMs: Long,
     onChange: (Long, Long) -> Unit
-){
+) {
     val scheme = MaterialTheme.colorScheme
+    val density = LocalDensity.current
     val frameCount = 8
     val frames by produceState(initialValue = emptyList<android.graphics.Bitmap?>(), file, durationMs) {
         value = withContext(Dispatchers.IO) {
@@ -1246,13 +1272,52 @@ private fun TrimFilmstrip(
         }
     }
 
+    // The drag gestures run inside pointerInput(Unit), which keeps the very first callback
+    // alive for the whole lifetime of this composable. Everything they need is therefore read
+    // through these holders instead of being captured as plain values.
+    val latest by rememberUpdatedState(TrimState(trimStartMs, trimEndMs, durationMs, onChange))
+    val drag = remember { TrimDrag() }
+    val widthHolder = remember { floatArrayOf(1f) }
+    val handlePx = with(density) { TRIM_HANDLE_DP.dp.toPx() }
+
+    fun begin(which: Int) {
+        val s = latest
+        drag.handle = which
+        drag.baseStartMs = s.startMs
+        drag.baseEndMs = s.endMs
+        drag.totalPx = 0f
+    }
+
+    fun apply(deltaPx: Float) {
+        val s = latest
+        if (s.durationMs <= 0L || drag.handle == TrimDrag.NONE) return
+        drag.totalPx += deltaPx
+        val trackPx = (widthHolder[0] - handlePx).coerceAtLeast(1f)
+        val deltaMs = (drag.totalPx / trackPx * s.durationMs).toLong()
+        when (drag.handle) {
+            TrimDrag.START -> {
+                val maxStart = (drag.baseEndMs - TRIM_MIN_MS).coerceAtLeast(0L)
+                val next = (drag.baseStartMs + deltaMs).coerceIn(0L, maxStart)
+                if (next != s.startMs) s.onChange(next, s.endMs)
+            }
+            TrimDrag.END -> {
+                val minEnd = (drag.baseStartMs + TRIM_MIN_MS).coerceAtMost(s.durationMs)
+                val next = (drag.baseEndMs + deltaMs).coerceIn(minEnd, s.durationMs)
+                if (next != s.endMs) s.onChange(s.startMs, next)
+            }
+            TrimDrag.WINDOW -> {
+                val length = drag.baseEndMs - drag.baseStartMs
+                val next = (drag.baseStartMs + deltaMs).coerceIn(0L, (s.durationMs - length).coerceAtLeast(0L))
+                if (next != s.startMs) s.onChange(next, next + length)
+            }
+        }
+    }
+
     BoxWithConstraints(
         Modifier
             .fillMaxWidth()
             .height(48.dp)
-            .pointerInput(Unit) {
-                detectHorizontalDragGestures { change, _ -> change.consume() }
-            }
+            .onSizeChanged { widthHolder[0] = it.width.toFloat() }
     ) {
         val widthPx = constraints.maxWidth.toFloat()
         val startFraction = if (durationMs > 0L) (trimStartMs.toFloat() / durationMs).coerceIn(0f, 1f) else 0f
@@ -1290,26 +1355,44 @@ private fun TrimFilmstrip(
                 .background(Color.Black.copy(alpha = 0.55f))
         )
 
-        val trackPx = (widthPx - with(LocalDensity.current) { 20.dp.toPx() }).coerceAtLeast(1f)
+        // Between the two handles: drag to slide the whole selection without changing its length.
+        val selLeftPx = startFraction * (widthPx - handlePx) + handlePx
+        val selRightPx = endFraction * (widthPx - handlePx)
+        val selWidthPx = (selRightPx - selLeftPx).coerceAtLeast(0f)
+        if (selWidthPx > 2f && durationMs > 0L) {
+            Box(
+                Modifier
+                    .align(Alignment.CenterStart)
+                    .fillMaxHeight()
+                    .offset { IntOffset(selLeftPx.toInt(), 0) }
+                    .width(with(density) { selWidthPx.toDp() })
+                    .pointerInput(Unit) {
+                        detectHorizontalDragGestures(
+                            onDragStart = { begin(TrimDrag.WINDOW) },
+                            onDragEnd = { drag.handle = TrimDrag.NONE },
+                            onDragCancel = { drag.handle = TrimDrag.NONE },
+                            onHorizontalDrag = { change, dragAmount ->
+                                change.consume()
+                                apply(dragAmount)
+                            }
+                        )
+                    }
+            )
+        }
+
         TrimHandle(
             fraction = startFraction,
             widthPx = widthPx,
-            onDrag = { deltaPx ->
-                if (durationMs <= 0L) return@TrimHandle
-                val deltaMs = (deltaPx / trackPx * durationMs).toLong()
-                val next = (trimStartMs + deltaMs).coerceIn(0L, (trimEndMs - 500L).coerceAtLeast(0L))
-                onChange(next, trimEndMs)
-            }
+            onDragStart = { begin(TrimDrag.START) },
+            onDrag = { apply(it) },
+            onDragEnd = { drag.handle = TrimDrag.NONE }
         )
         TrimHandle(
             fraction = endFraction,
             widthPx = widthPx,
-            onDrag = { deltaPx ->
-                if (durationMs <= 0L) return@TrimHandle
-                val deltaMs = (deltaPx / trackPx * durationMs).toLong()
-                val next = (trimEndMs + deltaMs).coerceIn((trimStartMs + 500L).coerceAtMost(durationMs), durationMs)
-                onChange(trimStartMs, next)
-            }
+            onDragStart = { begin(TrimDrag.END) },
+            onDrag = { apply(it) },
+            onDragEnd = { drag.handle = TrimDrag.NONE }
         )
     }
 }
@@ -1318,21 +1401,31 @@ private fun TrimFilmstrip(
 private fun androidx.compose.foundation.layout.BoxScope.TrimHandle(
     fraction: Float,
     widthPx: Float,
-    onDrag: (Float) -> Unit
-){
+    onDragStart: () -> Unit,
+    onDrag: (Float) -> Unit,
+    onDragEnd: () -> Unit
+) {
     val density = LocalDensity.current
-    val handlePx = with(density) { 20.dp.toPx() }
+    val handlePx = with(density) { TRIM_HANDLE_DP.dp.toPx() }
+    val startCb by rememberUpdatedState(onDragStart)
+    val dragCb by rememberUpdatedState(onDrag)
+    val endCb by rememberUpdatedState(onDragEnd)
     Box(
         Modifier
             .align(Alignment.CenterStart)
             .fillMaxHeight()
-            .width(20.dp)
+            .width(TRIM_HANDLE_DP.dp)
             .offset { IntOffset((fraction * (widthPx - handlePx)).toInt(), 0) }
-            .pointerInput(widthPx) {
-                detectHorizontalDragGestures { change, dragAmount ->
-                    change.consume()
-                    onDrag(dragAmount)
-                }
+            .pointerInput(Unit) {
+                detectHorizontalDragGestures(
+                    onDragStart = { startCb() },
+                    onDragEnd = { endCb() },
+                    onDragCancel = { endCb() },
+                    onHorizontalDrag = { change, dragAmount ->
+                        change.consume()
+                        dragCb(dragAmount)
+                    }
+                )
             }
             .background(MaterialTheme.colorScheme.primary, RoundedCornerShape(6.dp))
             .border(1.dp, Color.White.copy(alpha = 0.6f), RoundedCornerShape(6.dp)),

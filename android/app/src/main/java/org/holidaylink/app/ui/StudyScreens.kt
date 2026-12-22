@@ -79,6 +79,7 @@ import androidx.lifecycle.LifecycleEventObserver
 import com.google.firebase.Timestamp
 import kotlinx.coroutines.delay
 import kotlinx.coroutines.Dispatchers
+import kotlinx.coroutines.isActive
 import kotlinx.coroutines.launch
 import kotlinx.coroutines.tasks.await
 import org.holidaylink.app.media.MediaPicker
@@ -816,12 +817,9 @@ fun PapersScreen(api: Api, onBack: () -> Unit) {
                     append(label)
                     if (started.amount > 0) append(" (${started.currency} ${started.amount})")
                 }
-                val opened = openCheckoutUrl(context, started.checkoutUrl)
-                if (!opened) {
-                    paymentMessage = "Couldn't open PesaJet checkout. Please try again."
-                } else {
-                    paymentMessage = "Checkout opened. Complete payment, then tap Verify."
-                }
+                // Stay in the app: PesaJet sends the payment prompt to the phone, and the
+                // polling effect below unlocks the paper the moment the prompt is approved.
+                paymentMessage = "Check your phone and approve the payment prompt. Stay in the app — this page unlocks itself once the payment goes through."
                 verifyDialogOpen = started.reference.isNotBlank()
             }.onFailure {
                 paymentMessage = it.message ?: "Couldn't start payment. Check your internet."
@@ -846,13 +844,35 @@ fun PapersScreen(api: Api, onBack: () -> Unit) {
                     paymentMessage = "Payment confirmed. Access unlocked."
                     verifyDialogOpen = false
                     pendingReference = ""
+                    pendingPaymentLabel = ""
                     refreshAccess(showLoading = true)
                 } else {
-                    paymentMessage = "Payment not confirmed yet (status: ${v.status.ifBlank { "pending" }}). If you paid, wait a moment and tap Verify again."
+                    paymentMessage = "Payment not confirmed yet (status: ${v.status.ifBlank { "pending" }}). If you approved the prompt, wait a moment — this screen keeps checking automatically."
                     refreshAccess(showLoading = false)
                 }
             }.onFailure {
                 paymentMessage = it.message ?: "Couldn't verify payment. Check your internet."
+            }
+        }
+    }
+
+    // Poll the verify endpoint while a payment is pending so an approved prompt unlocks the
+    // paper on its own. Runs with the dialog open or closed, for about six minutes.
+    LaunchedEffect(pendingReference, uid) {
+        val ref = pendingReference.trim()
+        if (ref.isBlank() || uid.isBlank()) return@LaunchedEffect
+        var attempts = 0
+        while (isActive && attempts < 120 && pendingReference == ref) {
+            delay(3000)
+            attempts++
+            val v = PapersAccessApi.verifyPayment(context, ref).getOrNull() ?: continue
+            if (v.paid) {
+                paymentMessage = "Payment confirmed. Access unlocked."
+                verifyDialogOpen = false
+                pendingReference = ""
+                pendingPaymentLabel = ""
+                refreshAccess(showLoading = false)
+                return@LaunchedEffect
             }
         }
     }
@@ -990,26 +1010,29 @@ fun PapersScreen(api: Api, onBack: () -> Unit) {
     if (verifyDialogOpen) {
         AlertDialog(
             onDismissRequest = { verifyDialogOpen = false },
-            title = { Text("Verify payment") },
+            title = { Text("Waiting for payment") },
             text = {
                 Column(verticalArrangement = Arrangement.spacedBy(8.dp)) {
-                    Text(
-                        if (pendingPaymentLabel.isNotBlank()) pendingPaymentLabel else "PesaJet payment",
-                        fontWeight = FontWeight.Bold
-                    )
-                    Text("After paying in PesaJet, tap Verify to confirm your access.")
+                    Row(verticalAlignment = Alignment.CenterVertically, horizontalArrangement = Arrangement.spacedBy(8.dp)) {
+                        CircularProgressIndicator(Modifier.size(16.dp), strokeWidth = 2.dp)
+                        Text(
+                            if (pendingPaymentLabel.isNotBlank()) pendingPaymentLabel else "PesaJet payment",
+                            fontWeight = FontWeight.Bold
+                        )
+                    }
+                    Text("Approve the mobile money prompt on your phone. This page unlocks the paper automatically once PesaJet approves it — you don't need to leave the app.")
                     if (paymentMessage.isNotBlank()) {
                         Text(paymentMessage, color = MaterialTheme.colorScheme.onSurfaceVariant, style = MaterialTheme.typography.bodySmall)
                     }
                 }
             },
             confirmButton = {
-                TextButton(onClick = { verifyPendingPayment() }, enabled = !paymentBusy) {
-                    Text(if (paymentBusy) "Checking..." else "Verify")
+                TextButton(onClick = { verifyPendingPayment() }, enabled = !paymentBusy && pendingReference.isNotBlank()) {
+                    Text(if (paymentBusy) "Checking..." else "Check now")
                 }
             },
             dismissButton = {
-                TextButton(onClick = { verifyDialogOpen = false }, enabled = !paymentBusy) { Text(tr("Close")) }
+                TextButton(onClick = { verifyDialogOpen = false }) { Text(tr("Close")) }
             }
         )
     }
@@ -1023,41 +1046,54 @@ fun PapersScreen(api: Api, onBack: () -> Unit) {
         }
     ) { padding ->
         Column(Modifier.padding(padding).fillMaxSize()) {
-            Column(
-                Modifier.fillMaxWidth().padding(horizontal = 16.dp, vertical = 8.dp),
+            LazyColumn(
+                modifier = Modifier.weight(1f).fillMaxWidth(),
+                contentPadding = PaddingValues(bottom = 8.dp),
                 verticalArrangement = Arrangement.spacedBy(10.dp)
             ) {
-                Row(Modifier.fillMaxWidth(), horizontalArrangement = Arrangement.spacedBy(8.dp)) {
-                    FilterChip(selected = tab == "papers", onClick = { tab = "papers"; papers = emptyList() }, label = { Text("Papers") })
-                    FilterChip(selected = tab == "guides", onClick = { tab = "guides"; papers = emptyList() }, label = { Text("Guides") })
+                // Tabs and category chips scroll away with the list; the search bar is the
+                // sticky header, so it stays pinned at the top once it reaches it.
+                item(key = "papers-tabs") {
+                    Row(
+                        Modifier.fillMaxWidth().padding(horizontal = 16.dp).padding(top = 8.dp),
+                        horizontalArrangement = Arrangement.spacedBy(8.dp)
+                    ) {
+                        FilterChip(selected = tab == "papers", onClick = { tab = "papers"; papers = emptyList() }, label = { Text("Papers") })
+                        FilterChip(selected = tab == "guides", onClick = { tab = "guides"; papers = emptyList() }, label = { Text("Guides") })
+                    }
                 }
-                Box(Modifier.fillMaxWidth().background(MaterialTheme.colorScheme.background)) {
-                    OutlinedTextField(
-                        value = search,
-                        onValueChange = { search = it },
-                        singleLine = true,
-                        leadingIcon = { Icon(Icons.Default.Search, contentDescription = "Search") },
-                        placeholder = { Text(if (tab == "papers") "Search past papers" else "Search guides") },
-                        modifier = Modifier.fillMaxWidth()
-                    )
+                stickyHeader(key = "papers-search") {
+                    Box(
+                        Modifier.fillMaxWidth()
+                            .background(MaterialTheme.colorScheme.background)
+                            .padding(horizontal = 16.dp, vertical = 4.dp)
+                    ) {
+                        OutlinedTextField(
+                            value = search,
+                            onValueChange = { search = it },
+                            singleLine = true,
+                            leadingIcon = { Icon(Icons.Default.Search, contentDescription = "Search") },
+                            placeholder = { Text(if (tab == "papers") "Search past papers" else "Search guides") },
+                            modifier = Modifier.fillMaxWidth()
+                        )
+                    }
                 }
                 if (tab == "papers") {
-                    Row(Modifier.fillMaxWidth(), horizontalArrangement = Arrangement.spacedBy(8.dp)) {
-                        listOf("all" to "All", "uce" to "UCE", "uace" to "UACE", "mock" to "Mock").forEach { (v, l) ->
-                            FilterChip(selected = cat == v, onClick = { cat = v }, label = { Text(l) })
+                    item(key = "papers-cats") {
+                        Row(
+                            Modifier.fillMaxWidth().padding(horizontal = 16.dp),
+                            horizontalArrangement = Arrangement.spacedBy(8.dp)
+                        ) {
+                            listOf("all" to "All", "uce" to "UCE", "uace" to "UACE", "mock" to "Mock").forEach { (v, l) ->
+                                FilterChip(selected = cat == v, onClick = { cat = v }, label = { Text(l) })
+                            }
                         }
                     }
                 }
-            }
-            LazyColumn(
-                modifier = Modifier.weight(1f).fillMaxWidth(),
-                contentPadding = PaddingValues(horizontal = 16.dp, vertical = 8.dp),
-                verticalArrangement = Arrangement.spacedBy(10.dp)
-            ) {
                 if (tab == "papers" && !pageAccessActive) {
                     item(key = "papers-access") {
                         Column(
-                            Modifier.fillMaxWidth()
+                            Modifier.fillMaxWidth().padding(horizontal = 16.dp)
                                 .clip(RoundedCornerShape(16.dp))
                                 .background(MaterialTheme.colorScheme.secondaryContainer)
                                 .padding(14.dp),
@@ -1102,7 +1138,7 @@ fun PapersScreen(api: Api, onBack: () -> Unit) {
                 } else if (tab == "papers" && pageAccessActive) {
                     item(key = "papers-access-active") {
                         Row(
-                            Modifier.fillMaxWidth()
+                            Modifier.fillMaxWidth().padding(horizontal = 16.dp)
                                 .clip(RoundedCornerShape(12.dp))
                                 .background(MaterialTheme.colorScheme.primaryContainer)
                                 .padding(horizontal = 12.dp, vertical = 10.dp),
@@ -1120,7 +1156,8 @@ fun PapersScreen(api: Api, onBack: () -> Unit) {
                         Text(
                             paymentMessage,
                             style = MaterialTheme.typography.bodySmall,
-                            color = MaterialTheme.colorScheme.onSurfaceVariant
+                            color = MaterialTheme.colorScheme.onSurfaceVariant,
+                            modifier = Modifier.padding(horizontal = 16.dp)
                         )
                     }
                 }
@@ -1157,7 +1194,7 @@ fun PapersScreen(api: Api, onBack: () -> Unit) {
                 else -> {
                     if (shown.isEmpty()) {
                         item(key = "papers-no-match") {
-                            Text("Nothing in this category yet.", color = MaterialTheme.colorScheme.onSurfaceVariant)
+                            Text("Nothing in this category yet.", color = MaterialTheme.colorScheme.onSurfaceVariant, modifier = Modifier.padding(horizontal = 16.dp))
                         }
                     }
                     items(shown, key = { ids[it] }) { i ->
@@ -1175,7 +1212,8 @@ fun PapersScreen(api: Api, onBack: () -> Unit) {
                         val locked = tab == "papers" && price > 0 && access?.hasAccess(paperId) != true
                         val canOpen = url.isNotBlank() && !locked
                         Row(
-                            Modifier.fillMaxWidth().clip(RoundedCornerShape(16.dp))
+                            Modifier.fillMaxWidth().padding(horizontal = 16.dp)
+                                .clip(RoundedCornerShape(16.dp))
                                 .background(MaterialTheme.colorScheme.surfaceContainerHigh)
                                 .padding(14.dp),
                             verticalAlignment = Alignment.CenterVertically

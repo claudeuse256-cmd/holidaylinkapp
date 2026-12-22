@@ -70,6 +70,10 @@ private fun iceServers(): List<PeerConnection.IceServer> {
  * WebRTC carries the media peer-to-peer; Firestore only signals.
  */
 class CallManager(private val context: Context, private val api: Api) {
+    init {
+        active = this
+    }
+
     data class Incoming(val callId: String, val kind: String, val caller: User, val status: String)
     var onIncoming: ((Incoming) -> Unit)? = null
     var onState: ((String) -> Unit)? = null
@@ -142,6 +146,15 @@ class CallManager(private val context: Context, private val api: Api) {
     private var currentCallId: String? = null
     private var currentKind = "audio"
     private var isCaller = false
+    /** Camera id feeding the video track, and whether it is the front lens (drives the self-view mirror). */
+    private var currentCamera: String? = null
+    @Volatile var cameraFrontFacing = true
+        private set
+    /** Last mute / speaker choices, mirrored into the ongoing-call notification. */
+    @Volatile var muted = false
+        private set
+    @Volatile var speakerOn = false
+        private set
     // Written from Firestore listener threads and read from the UI and the call watchdog, so
     // without @Volatile a stale value keeps a finished call alive or answers twice.
     @Volatile private var answerApplied = false
@@ -157,6 +170,9 @@ class CallManager(private val context: Context, private val api: Api) {
     private val seenCandidates = mutableSetOf<String>()
     /** Call ids already rung, so a re-snapshot never rings the same call twice. */
     private val ringingCalls = mutableSetOf<String>()
+    /** The incoming call currently ringing, so the app can catch up when it returns to the foreground. */
+    @Volatile var ringingIncoming: Incoming? = null
+        private set
     /** ICE that arrived before the remote description was set; applied once it is. */
     private val pendingCandidates = mutableListOf<IceCandidate>()
     @Volatile private var remoteSet = false
@@ -208,9 +224,9 @@ class CallManager(private val context: Context, private val api: Api) {
                         // Watch the call while it rings too, so cancelling on the caller's
                         // side closes the ring screen instead of ringing forever.
                         watchCall(d.id, caller = false)
-                        onIncoming?.invoke(
-                            Incoming(d.id, d.getString("kind") ?: "audio", caller, "ringing")
-                        )
+                        val inc = Incoming(d.id, d.getString("kind") ?: "audio", caller, "ringing")
+                        ringingIncoming = inc
+                        onIncoming?.invoke(inc)
                     }
                 }
             }
@@ -226,6 +242,41 @@ class CallManager(private val context: Context, private val api: Api) {
         runCatching { factoryEgl?.release() }; factoryEgl = null
         eglContext = null
         currentCallId = null
+        if (active === this) active = null
+    }
+
+    /**
+     * Attaches to a call that is already ringing, reached from the full-screen intent or the
+     * ringing notification (the app may have been closed when the call came in). Registers the
+     * id as already rung so the snapshot listener does not announce it a second time.
+     */
+    fun attachIncoming(callId: String, kind: String) {
+        connect()
+        ringingCalls.add(callId)
+        if (currentCallId == callId) return
+        currentCallId = callId
+        currentKind = if (kind == "video") "video" else "audio"
+        isCaller = false
+        accepted = false
+        acceptedAtMs = 0L
+        callLogged = false
+        answerApplied = false
+        remoteSet = false
+        linkState = "new"
+        pendingCandidates.clear()
+        seenCandidates.clear()
+        peerId = null
+        watchCall(callId, caller = false)
+    }
+
+    /** True while [callId] is this manager's live call. */
+    fun hasCall(callId: String?): Boolean = callId != null && currentCallId == callId
+
+    /** Seconds since the call was picked up, for the minimized bubble timer. */
+    fun elapsedSeconds(): Int {
+        val from = acceptedAtMs
+        if (from <= 0L) return 0
+        return ((System.currentTimeMillis() - from) / 1000L).coerceAtLeast(0L).toInt()
     }
 
     suspend fun start(calleeId: String, kind: String): CallRecord {
@@ -242,6 +293,7 @@ class CallManager(private val context: Context, private val api: Api) {
         enterCallAudioMode()
         isCaller = true
         accepted = false
+        muted = false
         peerId = calleeId
         acceptedAtMs = 0
         callLogged = false
@@ -282,6 +334,7 @@ class CallManager(private val context: Context, private val api: Api) {
     }
 
     fun accept(callId: String, kind: String) {
+        if (ringingIncoming?.callId == callId) ringingIncoming = null
         currentCallId = callId
         currentKind = kind
         isCaller = false
@@ -291,6 +344,7 @@ class CallManager(private val context: Context, private val api: Api) {
         answerApplied = false
         remoteSet = false
         linkState = "new"
+        muted = false
         // Answering used to skip the permission prompt entirely, so a callee who had never
         // placed a call sent silence (mic denied) or died on the camera (SecurityException).
         if (ContextCompat.checkSelfPermission(context, android.Manifest.permission.RECORD_AUDIO) != PackageManager.PERMISSION_GRANTED ||
@@ -384,12 +438,81 @@ class CallManager(private val context: Context, private val api: Api) {
     }
 
     fun toggleMute(muted: Boolean) {
+        this.muted = muted
         localAudio?.setEnabled(!muted)
+        runCatching { org.holidaylink.app.call.CallService.updateOngoing(muted = muted) }
     }
 
     fun toggleCamera(enabled: Boolean) {
         localVideo?.setEnabled(enabled)
     }
+
+    /**
+     * Flips between the front and the back camera mid-call. The new camera gets its own
+     * helper, source and track (same swap the screen-share button uses), the sender is
+     * pointed at that track and the old camera is torn down.
+     */
+    fun switchCamera(): Boolean {
+        if (currentKind != "video" || isScreenSharing) return false
+        val f = factory ?: return false
+        val shared = eglContext ?: return false
+        val sender = videoSender ?: return false
+        val built = runCatching {
+            val enumerator = Camera2Enumerator(context)
+            val names = enumerator.deviceNames.toList()
+            if (names.size < 2) return false
+            val current = currentCamera ?: names.firstOrNull { enumerator.isFrontFacing(it) } ?: names.first()
+            val wantFront = !cameraFrontFacing
+            val nextName = names.firstOrNull { it != current && enumerator.isFrontFacing(it) == wantFront }
+                ?: names.firstOrNull { it != current }
+                ?: return false
+            val capt = enumerator.createCapturer(nextName, null) ?: return false
+            val helper = SurfaceTextureHelper.create("HL-Cam", shared)
+            val src = f.createVideoSource(false)
+            val track = f.createVideoTrack("video", src)
+            try {
+                capt.initialize(helper, context, src.capturerObserver)
+                capt.startCapture(640, 480, 24)
+            } catch (e: Throwable) {
+                runCatching { capt.dispose() }
+                runCatching { track.dispose() }
+                runCatching { src.dispose() }
+                runCatching { helper.dispose() }
+                return false
+            }
+            TempCamera(nextName, enumerator.isFrontFacing(nextName), capt, helper, src, track)
+        }.getOrNull() ?: return false
+
+        val oldCapturer = videoCapturer
+        val oldSource = videoSource
+        val oldTrack = localVideo
+        val oldHelper = surfaceTextureHelper
+        runCatching { sender.setTrack(built.track, false) }
+        videoCapturer = built.capturer
+        videoSource = built.source
+        localVideo = built.track
+        surfaceTextureHelper = built.helper
+        currentCamera = built.name
+        cameraFrontFacing = built.frontFacing
+        currentLocalTrack = built.track
+        runCatching { onLocal?.invoke(built.track) }
+        // Tear the old camera down only after the new one is live, so a failure leaves the call alive.
+        runCatching { oldCapturer?.stopCapture() }
+        runCatching { oldCapturer?.dispose() }
+        runCatching { oldTrack?.dispose() }
+        runCatching { oldSource?.dispose() }
+        runCatching { oldHelper?.dispose() }
+        return true
+    }
+
+    private data class TempCamera(
+        val name: String,
+        val frontFacing: Boolean,
+        val capturer: VideoCapturer,
+        val helper: SurfaceTextureHelper,
+        val source: VideoSource,
+        val track: VideoTrack
+    )
 
     /**
      * Sends the phone's screen instead of the camera. [permission] is the result of the system
@@ -456,6 +579,7 @@ class CallManager(private val context: Context, private val api: Api) {
 
     /** Route audio to the loudspeaker (video calls / speakerphone) or the earpiece. */
     fun setSpeaker(on: Boolean) {
+        speakerOn = on
         runCatching {
             val am = context.getSystemService(Context.AUDIO_SERVICE) as? android.media.AudioManager
             // isSpeakerphoneOn is ignored unless the call audio mode is active, which is why
@@ -463,6 +587,7 @@ class CallManager(private val context: Context, private val api: Api) {
             am?.mode = android.media.AudioManager.MODE_IN_COMMUNICATION
             am?.isSpeakerphoneOn = on
         }
+        runCatching { org.holidaylink.app.call.CallService.updateOngoing(speaker = on) }
     }
 
     /**
@@ -474,6 +599,7 @@ class CallManager(private val context: Context, private val api: Api) {
             val am = context.getSystemService(Context.AUDIO_SERVICE) as? android.media.AudioManager ?: return
             am.mode = android.media.AudioManager.MODE_IN_COMMUNICATION
             am.isSpeakerphoneOn = currentKind == "video"
+            speakerOn = currentKind == "video"
             // WebRTC plays into the voice-call stream, not the media one. A phone whose
             // voice-call volume happens to be at zero is silent even with a perfect
             // connection, so lift it to a level that can actually be heard.
@@ -513,6 +639,7 @@ class CallManager(private val context: Context, private val api: Api) {
         callReg?.remove(); callReg = null
         candReg?.remove(); candReg = null
         currentCallId = null
+        ringingIncoming = null
         answerApplied = false
         remoteSet = false
         linkWatchdogCall = null
@@ -522,6 +649,9 @@ class CallManager(private val context: Context, private val api: Api) {
         // Release camera/microphone resources on hang-up so the next call does not inherit
         // a busy camera or keep the microphone active in the background.
         isScreenSharing = false
+        muted = false
+        cameraFrontFacing = true
+        currentCamera = null
         releaseScreenShare()
         videoSender = null
         runCatching { videoCapturer?.stopCapture() }
@@ -721,11 +851,13 @@ class CallManager(private val context: Context, private val api: Api) {
             runCatching {
                 val shared = eglContext ?: throw IllegalStateException("no shared EGL context")
                 val enumerator = Camera2Enumerator(context)
-                val cameraName = enumerator.deviceNames.firstOrNull { enumerator.isFrontFacing(it) }
+                val picked = enumerator.deviceNames.firstOrNull { enumerator.isFrontFacing(it) }
                     ?: enumerator.deviceNames.firstOrNull()
-                val capt = cameraName?.let { name -> enumerator.createCapturer(name, null) }
+                val capt = picked?.let { name -> enumerator.createCapturer(name, null) }
                 if (capt != null) {
                     videoCapturer = capt
+                    currentCamera = picked
+                    cameraFrontFacing = picked != null && runCatching { enumerator.isFrontFacing(picked) }.getOrDefault(true)
                     val helper = SurfaceTextureHelper.create("HL-Cam", shared)
                     surfaceTextureHelper = helper
                     val src = f.createVideoSource(false)
@@ -784,5 +916,11 @@ class CallManager(private val context: Context, private val api: Api) {
             pc?.close(); pc = null
             cleanupCall()
         }
+    }
+
+    companion object {
+        /** The CallManager of this process, so notification actions can reach the running call. */
+        @Volatile var active: CallManager? = null
+            private set
     }
 }

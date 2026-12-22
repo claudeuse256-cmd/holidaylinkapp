@@ -47,6 +47,8 @@
     <uses-permission android:name="android.permission.FOREGROUND_SERVICE_CAMERA" />
     <uses-permission android:name="android.permission.FOREGROUND_SERVICE_MEDIA_PROJECTION" />
     <uses-permission android:name="android.permission.MANAGE_OWN_CALLS" />
+    <!-- Incoming call alerts take over the screen when the phone is locked / app is closed. -->
+    <uses-permission android:name="android.permission.USE_FULL_SCREEN_INTENT" />
 
     <!-- In-app self-update: lets the downloaded APK reach the system installer. -->
     <uses-permission android:name="android.permission.REQUEST_INSTALL_PACKAGES" />
@@ -216,6 +218,11 @@
         <!-- Reply / Mark as read buttons on message notifications. -->
         <receiver
             android:name=".push.NotificationActionReceiver"
+            android:exported="false" />
+
+        <!-- Decline / Mute / Speaker / Hang up buttons on call notifications. -->
+        <receiver
+            android:name=".call.CallActionReceiver"
             android:exported="false" />
 
         <!-- Serves the downloaded APK to the system installer during an in-app update. -->

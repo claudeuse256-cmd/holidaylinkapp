@@ -204,7 +204,7 @@ class VoiceRecorder(private val context: Context) {
         val out = StringBuilder()
         var i = 0
         while (i < amplitudes.size) {
-            val end = (i + step.toInt()).coerceAtMost(amplitudes.size)
+            val end = (i + step).toInt().coerceAtLeast(i + 1).coerceAtMost(amplitudes.size)
             var peak = 0
             for (j in i until end) peak = maxOf(peak, amplitudes[j])
             if (out.isNotEmpty()) out.append(',')

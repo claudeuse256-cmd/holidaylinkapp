@@ -8,6 +8,7 @@ import com.google.firebase.firestore.SetOptions
 import com.google.firebase.messaging.FirebaseMessagingService
 import com.google.firebase.messaging.RemoteMessage
 import kotlinx.coroutines.tasks.await
+import org.holidaylink.app.call.CallService
 import org.holidaylink.app.config.AppConfig
 import org.holidaylink.app.data.AccountStore
 import org.holidaylink.app.net.AppPresence
@@ -47,6 +48,28 @@ class HolidayMessagingService : FirebaseMessagingService() {
         val pushUid = data["forUid"]?.takeIf { it.isNotBlank() }
         val forActiveAccount = pushUid == null || pushUid == com.google.firebase.auth.FirebaseAuth.getInstance().currentUser?.uid
         if (AppPresence.foreground && forActiveAccount) return
+        // A call for this account while the app is not on screen rings like a phone call:
+        // the service shows a full-screen notification with Answer / Decline, even when the
+        // app was closed.
+        if (type == "call" && forActiveAccount) {
+            val ringingId = data["callId"]?.takeIf { it.isNotBlank() }
+            if (ringingId != null) {
+                // A leftover alert from an earlier call must not sit next to the ring screen.
+                runCatching {
+                    androidx.core.app.NotificationManagerCompat.from(applicationContext)
+                        .cancel(Notifier.idFor(ringingId))
+                }
+                CallService.startRinging(
+                    applicationContext,
+                    ringingId,
+                    data["senderId"].orEmpty(),
+                    title.takeIf { it.isNotBlank() } ?: "HolidayLink user",
+                    data["senderPhoto"].orEmpty(),
+                    if (data["kind"] == "video") "video" else "audio"
+                )
+                return
+            }
+        }
         // One alert per conversation: the same id the in-app listener uses, so an alert
         // that already exists is replaced rather than duplicated.
         val id = when {

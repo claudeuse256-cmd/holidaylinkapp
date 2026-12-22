@@ -142,7 +142,7 @@ import org.holidaylink.app.net.FirestoreChat
 import org.holidaylink.app.net.FirestoreGroups
 import org.holidaylink.app.net.CallManager
 import org.holidaylink.app.ui.CallScreen
-import org.holidaylink.app.ui.MinimizedCallBar
+import org.holidaylink.app.ui.MinimizedCallBubble
 import org.holidaylink.app.net.ChatItem
 import org.holidaylink.app.net.Me
 import org.holidaylink.app.net.Notifier
@@ -214,6 +214,7 @@ class MainActivity : FragmentActivity() {
         // A crash report from a previous run no longer replaces the app: crashes are still
         // recorded privately (see CrashGuard) for support, but they never block opening.
         NotificationRouter.consume(intent)
+        CallRouter.consume(intent)
         routeIncomingLink(intent)
         org.holidaylink.app.ui.IncomingShare.consume(intent)
         setContent { HolidayLinkApp(this) }
@@ -251,6 +252,7 @@ class MainActivity : FragmentActivity() {
         super.onNewIntent(intent)
         setIntent(intent)
         NotificationRouter.consume(intent)
+        CallRouter.consume(intent)
         routeIncomingLink(intent)
         org.holidaylink.app.ui.IncomingShare.consume(intent)
     }
@@ -280,6 +282,42 @@ private object NotificationRouter {
     /** Open this conversation (used after sharing something into it). */
     fun open(chatId: String) {
         pendingChatId = chatId
+    }
+}
+
+/**
+ * Carries a tapped call notification (ringing Answer / body, or the ongoing call card) into
+ * the Compose tree, including intents that launched the app from closed.
+ */
+private object CallRouter {
+    data class CallTarget(
+        val callId: String,
+        val kind: String,
+        val action: String,
+        val autoAnswer: Boolean,
+        val peerId: String,
+        val name: String,
+        val photo: String
+    )
+
+    var pending by mutableStateOf<CallTarget?>(null)
+        private set
+
+    fun consume(intent: android.content.Intent?) {
+        val id = intent?.getStringExtra("hl_call_id")?.takeIf { it.isNotBlank() } ?: return
+        pending = CallTarget(
+            callId = id,
+            kind = if (intent.getStringExtra("hl_call_kind") == "video") "video" else "audio",
+            action = intent.getStringExtra("hl_call_action") ?: "incoming",
+            autoAnswer = intent.getBooleanExtra("hl_call_answer", false),
+            peerId = intent.getStringExtra("hl_call_peer_id").orEmpty(),
+            name = intent.getStringExtra("hl_call_name").orEmpty(),
+            photo = intent.getStringExtra("hl_call_photo").orEmpty()
+        )
+    }
+
+    fun clear() {
+        pending = null
     }
 }
 
@@ -520,18 +558,30 @@ private fun SignedInApp(
     val callManager = remember { CallManager(context, api) }
     var activeCall by remember { mutableStateOf<Triple<String,String,User>?>(null) }
     var incomingCall by remember { mutableStateOf(false) }
-    // A minimised call keeps running: the full-screen surface is swapped for a small bar so
+    // Answered straight from the notification's "Answer" button.
+    var incomingAutoAnswer by remember { mutableStateOf(false) }
+    // A minimised call keeps running: the full-screen surface is swapped for a small bubble so
     // the user can keep using the rest of the app without dropping the call.
     var callMinimized by remember { mutableStateOf(false) }
     DisposableEffect(Unit) {
-        callManager.onIncoming = { inc -> activeCall = Triple(inc.callId, inc.kind, inc.caller); incomingCall = true }
+        callManager.onIncoming = { inc ->
+            // In the background the ringing notification / full-screen intent owns the ring;
+            // opening the app attaches to the call through CallRouter (or the resume check below).
+            if (org.holidaylink.app.net.AppPresence.foreground) {
+                activeCall = Triple(inc.callId, inc.kind, inc.caller)
+                incomingCall = true
+                incomingAutoAnswer = false
+                callMinimized = false
+            }
+        }
         // Active while the call screen is not composed (i.e. while minimised). The call screen
-        // saves and restores this handler, so a hang-up from the other side clears the bar.
+        // saves and restores this handler, so a hang-up from the other side clears the bubble.
         callManager.onState = { state ->
             if (state == "ended" || state == "declined" || state == "missed" || state == "failed") {
                 activeCall = null
                 incomingCall = false
                 callMinimized = false
+                incomingAutoAnswer = false
             }
         }
         callManager.connect()
@@ -841,6 +891,47 @@ private fun SignedInApp(
         }
     }
 
+    // A call that started ringing while the app was in the background: coming back to the
+    // app shows the incoming screen (the ringing notification may still be in the shade).
+    androidx.lifecycle.compose.LifecycleEventEffect(androidx.lifecycle.Lifecycle.Event.ON_RESUME) {
+        val inc = callManager.ringingIncoming
+        if (activeCall == null && inc != null && org.holidaylink.app.net.AppPresence.foreground) {
+            activeCall = Triple(inc.callId, inc.kind, inc.caller)
+            incomingCall = true
+            incomingAutoAnswer = false
+            callMinimized = false
+        }
+    }
+
+    // A call notification was tapped: open the incoming screen ("Answer" picks up at once)
+    // or, for the ongoing-call card, bring the minimised call back to full screen.
+    val pendingCallTarget = CallRouter.pending
+    LaunchedEffect(pendingCallTarget) {
+        val target = pendingCallTarget ?: return@LaunchedEffect
+        CallRouter.clear()
+        if (target.action == "open") {
+            if (activeCall != null) {
+                callMinimized = false
+                incomingCall = false
+            } else {
+                // No live call behind the card (the app was restarted): clear it.
+                org.holidaylink.app.call.CallService.stopNow(context)
+            }
+            return@LaunchedEffect
+        }
+        if (activeCall != null && activeCall?.first != target.callId) return@LaunchedEffect
+        val caller = User(
+            target.peerId.ifBlank { "caller" },
+            target.name.ifBlank { "HolidayLink user" },
+            target.photo
+        )
+        callManager.attachIncoming(target.callId, target.kind)
+        activeCall = Triple(target.callId, target.kind, caller)
+        incomingCall = true
+        incomingAutoAnswer = target.autoAnswer
+        callMinimized = false
+    }
+
     // "Open in app" tapped before sign-in (e.g. right after installing): the URL was kept in
     // SharedPreferences, so finish that navigation on the first authenticated launch.
     LaunchedEffect(Unit) {
@@ -891,10 +982,11 @@ private fun SignedInApp(
             ongoingCall.first,
             ongoingCall.second,
             incomingCall,
-            onClose = { activeCall = null; incomingCall = false; callMinimized = false },
+            onClose = { activeCall = null; incomingCall = false; callMinimized = false; incomingAutoAnswer = false },
             // Once the call has been answered it is no longer "incoming": if the screen is
-            // restored from the minimised bar it must come back as a live call, not ring again.
-            onMinimize = { callMinimized = true; incomingCall = false }
+            // restored from the minimised bubble it must come back as a live call, not ring again.
+            onMinimize = { callMinimized = true; incomingCall = false; incomingAutoAnswer = false },
+            startAnswered = incomingCall && incomingAutoAnswer
         )
         return
     }
@@ -1200,17 +1292,20 @@ private fun SignedInApp(
     }
     }
 
-    // The minimised call bar sits above every screen but only covers the top strip, so the
+    // The minimised call bubble floats above every screen and can be dragged anywhere, so the
     // rest of the app stays usable while the call keeps its audio.
     if (ongoingCall != null && callMinimized) {
-        MinimizedCallBar(
+        MinimizedCallBubble(
+            manager = callManager,
             user = ongoingCall.third,
+            kind = ongoingCall.second,
             onOpen = { callMinimized = false },
             onEnd = {
                 callManager.end()
                 activeCall = null
                 incomingCall = false
                 callMinimized = false
+                incomingAutoAnswer = false
             }
         )
     }
