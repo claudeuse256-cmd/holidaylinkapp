@@ -108,7 +108,7 @@ private val sections = listOf(
         listOf(
             HolidayFeature("Quizzes", "Test yourself and track your progress", Icons.Default.Quiz, listOf(Color(0xFF8B5CF6), Color(0xFF2563EB)), "native:quizzes"),
             HolidayFeature("Past Papers", "Find revision papers by subject and year", Icons.Default.Description, listOf(Color(0xFFF59E0B), Color(0xFFEF4444)), "native:papers"),
-            HolidayFeature("Video Lessons", "Watch lessons shared by the HolidayLink team", Icons.Default.PlayCircle, listOf(Color(0xFFEF4444), Color(0xFFF97316)), "native:videos"),
+            HolidayFeature("Video Lessons", "Watch lessons shared by the HolidayLink team", Icons.Default.PlayArrow, listOf(Color(0xFFEF4444), Color(0xFFF97316)), "native:videos"),
             HolidayFeature("AI Homework Help", "Ask HolidayLink AI for study help", Icons.Default.SmartToy, listOf(Color(0xFF06B6D4), Color(0xFF7C3AED)), "native:ai"),
             HolidayFeature("Rankings", "See quiz points and student rankings", Icons.Default.Leaderboard, listOf(Color(0xFFF59E0B), Color(0xFFEF4444)), "native:rankings")
         )
@@ -455,3 +455,4 @@ private fun GlassTopBar(title: String, subtitle: String, onBack: () -> Unit) {
         }
     }
 }
+

@@ -125,6 +125,7 @@ import org.holidaylink.app.net.AccountSession
 import org.holidaylink.app.net.AnnouncementNotifier
 import org.holidaylink.app.net.LinkRouter
 import org.holidaylink.app.net.safeTimestamp
+import org.holidaylink.app.net.safeTimestampSeconds
 import org.holidaylink.app.net.awaitOrNull
 import kotlinx.coroutines.tasks.await
 import org.holidaylink.app.net.FirebaseBackend
@@ -148,6 +149,7 @@ import org.holidaylink.app.ui.EventsScreen
 import org.holidaylink.app.ui.FeedScreen
 import org.holidaylink.app.ui.InviteScreen
 import org.holidaylink.app.ui.PapersScreen
+import org.holidaylink.app.ui.VideoLessonsScreen
 import org.holidaylink.app.ui.QuizzesScreen
 import org.holidaylink.app.ui.RankingsScreen
 import org.holidaylink.app.ui.WalletScreen

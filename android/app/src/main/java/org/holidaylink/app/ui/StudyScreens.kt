@@ -17,7 +17,6 @@ import androidx.compose.foundation.layout.size
 import androidx.compose.foundation.layout.width
 import androidx.compose.foundation.lazy.LazyColumn
 import androidx.compose.foundation.lazy.items
-import androidx.compose.foundation.lazy.stickyHeader
 import androidx.compose.foundation.rememberScrollState
 import androidx.compose.foundation.shape.RoundedCornerShape
 import androidx.compose.foundation.verticalScroll
@@ -1030,7 +1029,7 @@ fun PapersScreen(api: Api, onBack: () -> Unit) {
                 }
             }
 
-            stickyHeader(key = "papers-search") {
+            item(key = "papers-search") {
                 Box(Modifier.fillMaxWidth().background(MaterialTheme.colorScheme.background)) {
                     OutlinedTextField(
                         value = search,
@@ -1852,7 +1851,7 @@ fun VideoLessonsScreen(api: Api, onBack: () -> Unit) {
             contentPadding = PaddingValues(horizontal = 16.dp, vertical = 8.dp),
             verticalArrangement = Arrangement.spacedBy(10.dp)
         ) {
-            stickyHeader(key = "videos-search") {
+            item(key = "videos-search") {
                 Box(Modifier.fillMaxWidth().background(MaterialTheme.colorScheme.background)) {
                     OutlinedTextField(
                         value = search,
@@ -1880,7 +1879,7 @@ fun VideoLessonsScreen(api: Api, onBack: () -> Unit) {
                 error.isNotBlank() && items.isEmpty() -> item { ErrorState(error, Modifier.height(320.dp)) }
                 items.isEmpty() -> item {
                     EmptyState(
-                        icon = Icons.Default.PlayCircle,
+                        icon = Icons.Default.PlayArrow,
                         title = "No video lessons yet",
                         subtitle = "New lessons from admin appear here automatically.",
                         modifier = Modifier.height(320.dp)
@@ -1905,7 +1904,7 @@ fun VideoLessonsScreen(api: Api, onBack: () -> Unit) {
                             RemoteImage(url = thumb, modifier = Modifier.size(72.dp).clip(RoundedCornerShape(12.dp)))
                             Spacer(Modifier.width(12.dp))
                         } else {
-                            Icon(Icons.Default.PlayCircle, null, tint = MaterialTheme.colorScheme.primary, modifier = Modifier.size(36.dp))
+                            Icon(Icons.Default.PlayArrow, null, tint = MaterialTheme.colorScheme.primary, modifier = Modifier.size(36.dp))
                             Spacer(Modifier.width(12.dp))
                         }
                         Column(Modifier.weight(1f)) {
@@ -1936,3 +1935,5 @@ fun VideoLessonsScreen(api: Api, onBack: () -> Unit) {
         }
     }
 }
+
+
