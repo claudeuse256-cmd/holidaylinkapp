@@ -62,6 +62,8 @@ data class SettingsSnapshot(
     val wallpaperCropY: Float = 0f,
     /** Id of the screen transition the user picked (see org.holidaylink.app.ui.NavTransition). */
     val transitionStyle: String = "none",
+    /** Content animation played when switching bottom tabs (see org.holidaylink.app.ui.TabAnim). */
+    val tabAnimation: String = "slide",
     /** Colours of the message bubbles: a preset id or "custom:RRGGBB" (see ui/ChatThemes). */
     val chatTheme: String = "default",
     /** Chats that must be unlocked biometrically every time they are opened. */
@@ -155,6 +157,7 @@ object AppSettings {
         const val WALLPAPER_CROP_X = "set.wallpaperCropX"
         const val WALLPAPER_CROP_Y = "set.wallpaperCropY"
         const val TRANSITION = "set.transition"
+        const val TAB_ANIMATION = "set.tabAnimation"
         const val CHAT_THEME = "set.chatTheme"
         const val LOCKED_CHATS = "set.lockedChats"
         const val SCHEDULED = "set.scheduled"
@@ -210,6 +213,7 @@ object AppSettings {
             wallpaperCropX = p.getFloat(K.WALLPAPER_CROP_X, 0f).coerceIn(-1f, 1f),
             wallpaperCropY = p.getFloat(K.WALLPAPER_CROP_Y, 0f).coerceIn(-1f, 1f),
             transitionStyle = p.getString(K.TRANSITION, "none") ?: "none",
+            tabAnimation = p.getString(K.TAB_ANIMATION, "slide") ?: "slide",
             chatTheme = p.getString(K.CHAT_THEME, "default") ?: "default",
             lockedChats = decodeMuted(p.getString(K.LOCKED_CHATS, "").orEmpty()),
             scheduledMessages = decodeScheduled(p.getString(K.SCHEDULED, "").orEmpty()),
@@ -475,6 +479,11 @@ object AppSettings {
 
     fun setTransitionStyle(value: String) {
         prefs.edit().putString(K.TRANSITION, value).apply()
+        commit()
+    }
+
+    fun setTabAnimation(value: String) {
+        prefs.edit().putString(K.TAB_ANIMATION, value).apply()
         commit()
     }
 

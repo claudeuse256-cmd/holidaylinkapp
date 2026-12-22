@@ -130,6 +130,10 @@ private data class StatusPerson(
     val allSeen: Boolean
 )
 
+/** Epoch millis of an ISO instant, 0 when missing — stable sort key for "latest first". */
+private fun isoMillis(iso: String): Long =
+    runCatching { java.time.Instant.parse(iso).toEpochMilli() }.getOrDefault(0L)
+
 /** "Today, 7:12 AM" / "Yesterday, 10:03 PM" / "24 Nov, 9:15 AM". */
 private fun statusTimeLabel(iso: String): String {
     val instant = runCatching { java.time.Instant.parse(iso) }.getOrNull() ?: return iso.take(16)
@@ -224,7 +228,7 @@ fun StatusScreen(
     var viewersFor by remember { mutableStateOf<StatusUpdate?>(null) }
     var confirmDelete by remember { mutableStateOf<StatusUpdate?>(null) }
     // Full-screen WhatsApp-style viewer.
-    var viewerList by remember { mutableStateOf<List<StatusUpdate>>(emptyList()) }
+    var viewerReels by remember { mutableStateOf<List<List<StatusUpdate>>>(emptyList()) }
     var viewerStart by remember { mutableIntStateOf(0) }
     var viewerMine by remember { mutableStateOf(false) }
     var viewerOpen by remember { mutableStateOf(false) }
@@ -317,10 +321,37 @@ fun StatusScreen(
     val mine = visible.filter { it.userId == me?.id && (selected == null || selected == it.userId) }
     val others = visible.filter { it.userId != me?.id && (selected == null || selected == it.userId) }
 
-    // Opens the full-screen reel for one person, starting on the tapped update.
+    // ------------------------------------------------------------ WhatsApp-style status page
+    var showAllViewed by remember { mutableStateOf(false) }
+    // Latest status first, both inside one person's reel and across people.
+    val people = remember(others, seenIds) {
+        others.groupBy { it.userId }.map { (userId, list) ->
+            val sorted = list.sortedByDescending { isoMillis(it.createdAt) }
+            StatusPerson(
+                userId = userId,
+                name = sorted.first().userName,
+                avatar = sorted.first().avatarUrl,
+                updates = sorted,
+                allSeen = sorted.all { it.id in seenIds }
+            )
+        }.sortedByDescending { isoMillis(it.updates.firstOrNull()?.createdAt.orEmpty()) }
+    }
+    val unseenPeople = people.filter { !it.allSeen }
+    val seenPeople = people.filter { it.allSeen }
+
+    // Opens the full-screen reel for one person, starting on the tapped update. When their
+    // last status finishes, the viewer rolls straight into the next person's reel (unseen
+    // people first, then already-viewed ones), the way WhatsApp status does.
     val openViewer: (StatusUpdate) -> Unit = { tapped ->
-        val person = statuses.filter { it.userId == tapped.userId }.sortedByDescending { it.createdAt }
-        viewerList = person
+        val person = statuses.filter { it.userId == tapped.userId }.sortedByDescending { isoMillis(it.createdAt) }
+        viewerReels = if (tapped.userId == me?.id) {
+            listOf(person)
+        } else {
+            val ordered = (unseenPeople + seenPeople).map { it.updates }
+            val at = ordered.indexOfFirst { it.firstOrNull()?.userId == tapped.userId }
+            if (at >= 0) listOf(person) + ordered.drop(at + 1).filter { it.isNotEmpty() }
+            else listOf(person)
+        }
         viewerStart = person.indexOfFirst { it.id == tapped.id }.coerceAtLeast(0)
         viewerMine = tapped.userId == me?.id
         viewerOpen = true
@@ -350,7 +381,7 @@ fun StatusScreen(
     var autoOpened by remember(initialUserId) { mutableStateOf(false) }
     LaunchedEffect(statuses, initialUserId) {
         if (initialUserId != null && !autoOpened) {
-            val theirs = statuses.filter { it.userId == initialUserId }.sortedByDescending { it.createdAt }
+            val theirs = statuses.filter { it.userId == initialUserId }.sortedByDescending { isoMillis(it.createdAt) }
             if (theirs.isNotEmpty()) {
                 autoOpened = true
                 openViewer(theirs.firstOrNull { it.id !in seenIds } ?: theirs.first())
@@ -358,24 +389,8 @@ fun StatusScreen(
         }
     }
 
-    // ------------------------------------------------------------ WhatsApp-style status page
-    var showAllViewed by remember { mutableStateOf(false) }
     var myUpdatesOpen by remember { mutableStateOf(false) }
-    val people = remember(others, seenIds) {
-        others.groupBy { it.userId }.map { (userId, list) ->
-            val sorted = list.sortedByDescending { it.createdAt }
-            StatusPerson(
-                userId = userId,
-                name = sorted.first().userName,
-                avatar = sorted.first().avatarUrl,
-                updates = sorted,
-                allSeen = sorted.all { it.id in seenIds }
-            )
-        }.sortedByDescending { it.updates.firstOrNull()?.createdAt.orEmpty() }
-    }
-    val unseenPeople = people.filter { !it.allSeen }
-    val seenPeople = people.filter { it.allSeen }
-    val mySorted = remember(mine) { mine.sortedByDescending { it.createdAt } }
+    val mySorted = remember(mine) { mine.sortedByDescending { isoMillis(it.createdAt) } }
 
     // Camera tile: a real photo straight from the camera, then the same editor as any picture.
     var cameraFile by remember { mutableStateOf<File?>(null) }
@@ -764,9 +779,9 @@ fun StatusScreen(
 
     viewersFor?.let { StatusViewersSheet(status = it, onDismiss = { viewersFor = null }) }
 
-    if (viewerOpen && viewerList.isNotEmpty()) {
+    if (viewerOpen && viewerReels.isNotEmpty()) {
         StatusViewer(
-            updates = viewerList,
+            reels = viewerReels,
             startIndex = viewerStart,
             mine = viewerMine,
             viewCounts = viewCounts,
@@ -991,9 +1006,11 @@ private suspend fun loadFirestoreStatuses(
     val now = ServerClock.now()
     val snap = FirebaseBackend.db.collection("statuses")
         .whereGreaterThan("expiresAt", now)
-        .orderBy("expiresAt")
+        .orderBy("expiresAt", com.google.firebase.firestore.Query.Direction.DESCENDING)
         .limit(200).get(source).await()
-    val docs = snap.documents.sortedByDescending { it.safeTimestamp("createdAt")?.seconds ?: 0 }
+    val docs = snap.documents.sortedByDescending {
+        it.safeTimestamp("createdAt")?.toDate()?.time ?: it.safeTimestamp("expiresAt")?.toDate()?.time ?: 0L
+    }
     val authors = mutableMapOf<String, Pair<String, String?>>()
     // Every author we do not know yet is looked up together (cache first), not one at a time.
     val unknownAuthors = docs.mapNotNull { it.getString("userId") }
@@ -1451,7 +1468,8 @@ private fun StatusMentionChipsRow(
  */
 @Composable
 private fun StatusViewer(
-    updates: List<StatusUpdate>,
+    /** One reel per person, in play order; the first reel is the person who was tapped. */
+    reels: List<List<StatusUpdate>>,
     startIndex: Int,
     mine: Boolean,
     viewCounts: Map<String, Int>,
@@ -1463,10 +1481,14 @@ private fun StatusViewer(
     onOpenProfile: ((String) -> Unit)? = null,
     onOpenMention: ((userId: String?, groupChatId: String?, label: String) -> Unit)? = null
 ) {
-    var index by remember(updates) { mutableIntStateOf(startIndex.coerceIn(0, updates.lastIndex)) }
+    var reelIndex by remember(reels) { mutableIntStateOf(0) }
+    var index by remember(reels) {
+        mutableIntStateOf(startIndex.coerceIn(0, reels.firstOrNull()?.lastIndex ?: 0))
+    }
     var progress by remember { mutableFloatStateOf(0f) }
     var paused by remember { mutableStateOf(false) }
     var videoPlayer by remember { mutableStateOf<VideoView?>(null) }
+    val updates = reels[reelIndex.coerceIn(0, reels.lastIndex)]
     val current = updates[index.coerceIn(0, updates.lastIndex)]
     val context = LocalContext.current
     val scope = rememberCoroutineScope()
@@ -1495,12 +1517,17 @@ private fun StatusViewer(
         if (index < updates.lastIndex) {
             index++
             progress = 0f
+        } else if (reelIndex < reels.lastIndex) {
+            // This person's reel is done: continue straight into the next person's statuses.
+            reelIndex++
+            index = 0
+            progress = 0f
         } else {
             onDismiss()
         }
     }
 
-    LaunchedEffect(index, paused, current.kind, videoFailed) {
+    LaunchedEffect(reelIndex, index, paused, current.kind, videoFailed) {
         if (paused) {
             videoPlayer?.pause()
             return@LaunchedEffect
@@ -1634,7 +1661,7 @@ private fun StatusViewer(
             Box(
                 Modifier
                     .fillMaxSize()
-                    .pointerInput(index) {
+                    .pointerInput(reelIndex, index) {
                         detectTapGestures(
                             onPress = {
                                 paused = true
@@ -1643,7 +1670,12 @@ private fun StatusViewer(
                             },
                             onTap = { offset ->
                                 if (offset.x < size.width * 0.3f) {
-                                    if (index > 0) index--
+                                    if (index > 0) {
+                                        index--
+                                    } else if (reelIndex > 0) {
+                                        reelIndex--
+                                        index = reels[reelIndex].lastIndex.coerceAtLeast(0)
+                                    }
                                     progress = 0f
                                 } else {
                                     stepForward()

@@ -1542,6 +1542,7 @@ fun AnimationsScreen(onBack: () -> Unit) {
     val settings = AppSettings.state
     val applied = NavTransition.fromId(settings.transitionStyle)
     var previewing by remember { mutableStateOf(applied) }
+    val tabAnim = tabAnimFromId(settings.tabAnimation)
 
     SettingsScaffold("Animations", onBack, snackbar) {
         Column(Modifier.padding(bottom = 30.dp)) {
@@ -1550,7 +1551,7 @@ fun AnimationsScreen(onBack: () -> Unit) {
                     title = "Animations",
                     icon = Icons.Default.Animation,
                     subtitle = if (settings.animationsEnabled) {
-                        "Transitions play when you move between screens"
+                        "Transitions, tab animations and the liquid nav play"
                     } else {
                         "Off: every screen change is instant"
                     },
@@ -1559,42 +1560,94 @@ fun AnimationsScreen(onBack: () -> Unit) {
                 )
             }
 
-            Column(Modifier.fillMaxWidth().padding(horizontal = 16.dp, vertical = 12.dp)) {
-                Text(
-                    previewing.label,
-                    style = MaterialTheme.typography.titleMedium,
-                    fontWeight = FontWeight.Bold
-                )
-                Text(
-                    previewing.description(),
-                    style = MaterialTheme.typography.bodySmall,
-                    color = MaterialTheme.colorScheme.onSurfaceVariant
-                )
-                Spacer(Modifier.height(10.dp))
-                NavTransitionPreview(
-                    transition = if (settings.animationsEnabled) previewing else NavTransition.NONE,
-                    modifier = Modifier.fillMaxWidth().height(160.dp)
-                )
-                Spacer(Modifier.height(14.dp))
-                Button(
-                    onClick = {
-                        AppSettings.setTransitionStyle(previewing.id)
-                        scope.launch {
-                            snackbar.showSnackbar(
-                                if (previewing == NavTransition.NONE) "Screens now change instantly."
-                                else "${previewing.label} is your screen transition."
+            SettingsSection("Bottom tabs") {
+                Column(Modifier.padding(horizontal = 14.dp, vertical = 12.dp)) {
+                    TabAnimPreview(
+                        style = tabAnim,
+                        enabled = settings.animationsEnabled && !settings.performanceMode,
+                        modifier = Modifier.fillMaxWidth()
+                    )
+                    Spacer(Modifier.height(8.dp))
+                    Text(
+                        if (settings.animationsEnabled) {
+                            "Tap the mini tabs to test it. This plays when you switch between Chats, Users and Channels."
+                        } else {
+                            "Turn animations on to preview tab transitions."
+                        },
+                        style = MaterialTheme.typography.bodySmall,
+                        color = MaterialTheme.colorScheme.onSurfaceVariant
+                    )
+                }
+                SettingsDivider()
+                TabAnim.entries.forEachIndexed { index, style ->
+                    if (index > 0) SettingsDivider()
+                    Row(
+                        Modifier
+                            .fillMaxWidth()
+                            .selectable(
+                                selected = style == tabAnim,
+                                onClick = { AppSettings.setTabAnimation(style.id) }
+                            )
+                            .padding(horizontal = 16.dp, vertical = 12.dp),
+                        verticalAlignment = Alignment.CenterVertically
+                    ) {
+                        Column(Modifier.weight(1f)) {
+                            Text(style.label, style = MaterialTheme.typography.bodyLarge)
+                            Text(
+                                style.blurb,
+                                style = MaterialTheme.typography.bodySmall,
+                                color = MaterialTheme.colorScheme.onSurfaceVariant
                             )
                         }
-                    },
-                    enabled = settings.animationsEnabled && previewing != applied
-                ) {
-                    Text(
-                        when {
-                            !settings.animationsEnabled -> "Turn animations on first"
-                            previewing == applied -> "In use"
-                            else -> "Use this transition"
+                        if (style == tabAnim) {
+                            Icon(
+                                Icons.Default.CheckCircle,
+                                contentDescription = "In use",
+                                tint = MaterialTheme.colorScheme.primary
+                            )
                         }
+                    }
+                }
+            }
+
+            SettingsSection("Screen transitions") {
+                Column(Modifier.fillMaxWidth().padding(horizontal = 14.dp, vertical = 12.dp)) {
+                    Text(
+                        previewing.label,
+                        style = MaterialTheme.typography.titleMedium,
+                        fontWeight = FontWeight.Bold
                     )
+                    Text(
+                        previewing.description(),
+                        style = MaterialTheme.typography.bodySmall,
+                        color = MaterialTheme.colorScheme.onSurfaceVariant
+                    )
+                    Spacer(Modifier.height(10.dp))
+                    NavTransitionPreview(
+                        transition = if (settings.animationsEnabled) previewing else NavTransition.NONE,
+                        modifier = Modifier.fillMaxWidth().height(160.dp)
+                    )
+                    Spacer(Modifier.height(14.dp))
+                    Button(
+                        onClick = {
+                            AppSettings.setTransitionStyle(previewing.id)
+                            scope.launch {
+                                snackbar.showSnackbar(
+                                    if (previewing == NavTransition.NONE) "Screens now change instantly."
+                                    else "${previewing.label} is your screen transition."
+                                )
+                            }
+                        },
+                        enabled = settings.animationsEnabled && previewing != applied
+                    ) {
+                        Text(
+                            when {
+                                !settings.animationsEnabled -> "Turn animations on first"
+                                previewing == applied -> "In use"
+                                else -> "Use this transition"
+                            }
+                        )
+                    }
                 }
             }
 

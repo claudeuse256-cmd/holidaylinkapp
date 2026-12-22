@@ -131,8 +131,10 @@ object PapersAccessApi {
         }
 
     private fun parseError(body: String, fallback: String): String {
-        val msg = runCatching { JSONObject(body).optString("error") }.getOrNull()
-        return if (!msg.isNullOrBlank()) msg else fallback
+        val o = runCatching { JSONObject(body) }.getOrNull()
+        val msg = o?.optString("message", "")?.takeIf { it.isNotBlank() }
+            ?: o?.optString("error", "")?.takeIf { it.isNotBlank() }
+        return msg ?: fallback
     }
 }
 

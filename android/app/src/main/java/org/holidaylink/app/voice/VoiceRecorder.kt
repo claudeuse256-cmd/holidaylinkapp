@@ -111,12 +111,18 @@ class VoiceRecorder(private val context: Context) {
         }
     }
 
-    /** Current peak amplitude 0..10000, for the live waveform. */
+    /**
+     * Current peak amplitude 0..100 on a dB scale. maxAmplitude is 0..32767, so mapping
+     * -50 dB..0 dB onto 0..100 gives the live waveform visible movement on quiet speech,
+     * like WhatsApp and Telegram, instead of clipping everything above a low threshold.
+     */
     fun amplitude(): Int {
         val active = recorder ?: return 0
         return runCatching {
             val raw = active.maxAmplitude
-            if (raw <= 0) 0 else ((raw / 10000f) * 100).toInt().coerceIn(0, 100)
+            if (raw <= 0) return@runCatching 0
+            val db = 20.0 * kotlin.math.log10(raw / 32767.0)
+            (((db + 50.0) / 50.0) * 100.0).toInt().coerceIn(0, 100)
         }.getOrDefault(0)
     }
 

@@ -5,6 +5,7 @@ package org.holidaylink.app
 import org.holidaylink.app.net.ServerClock
 import androidx.compose.ui.layout.boundsInWindow
 import androidx.compose.ui.layout.onGloballyPositioned
+import androidx.compose.ui.layout.onSizeChanged
 import org.holidaylink.app.ui.tr
 import org.holidaylink.app.ui.segmentedStatusRing
 import android.Manifest
@@ -18,7 +19,12 @@ import androidx.activity.compose.rememberLauncherForActivityResult
 import androidx.activity.compose.setContent
 import androidx.activity.result.contract.ActivityResultContracts
 import androidx.compose.animation.AnimatedVisibility
+import androidx.compose.animation.animateColorAsState
+import androidx.compose.animation.core.Animatable
 import androidx.compose.animation.core.FastOutSlowInEasing
+import androidx.compose.animation.core.Spring
+import androidx.compose.animation.core.animateDpAsState
+import androidx.compose.animation.core.spring
 import androidx.compose.animation.core.tween
 import androidx.compose.animation.expandVertically
 import androidx.compose.animation.fadeIn
@@ -32,11 +38,13 @@ import androidx.compose.foundation.layout.Box
 import androidx.compose.foundation.layout.Column
 import androidx.compose.foundation.layout.Row
 import androidx.compose.foundation.layout.Spacer
+import androidx.compose.foundation.layout.defaultMinSize
 import androidx.compose.foundation.layout.fillMaxSize
 import androidx.compose.foundation.layout.fillMaxWidth
 import androidx.compose.foundation.layout.height
 import androidx.compose.foundation.layout.imePadding
 import androidx.compose.foundation.layout.navigationBarsPadding
+import androidx.compose.foundation.layout.offset
 import androidx.compose.foundation.layout.padding
 import androidx.compose.foundation.layout.size
 import androidx.compose.foundation.layout.width
@@ -99,6 +107,7 @@ import androidx.compose.ui.draw.clip
 import androidx.compose.ui.graphics.Brush
 import androidx.compose.ui.graphics.Color
 import androidx.compose.ui.graphics.graphicsLayer
+import androidx.compose.ui.graphics.TransformOrigin
 import androidx.compose.ui.geometry.Offset
 import androidx.compose.ui.input.nestedscroll.NestedScrollConnection
 import androidx.compose.ui.input.nestedscroll.NestedScrollSource
@@ -190,6 +199,9 @@ import org.holidaylink.app.ui.ChatLockScreen
 import org.holidaylink.app.ui.ScheduledMessagesScreen
 import org.holidaylink.app.ui.NavTransitionHost
 import org.holidaylink.app.ui.navTransitionOrNone
+import org.holidaylink.app.ui.TabContentSwitcher
+import org.holidaylink.app.ui.tabAnimFromId
+import kotlin.math.abs
 
 /**
  * FragmentActivity, not ComponentActivity: the app-lock gate and Settings use
@@ -290,6 +302,9 @@ private enum class Tab(val title: String) {
     Settings("Settings"),
     Menu("Menu")
 }
+
+/** Left-to-right tab order; also the travel direction for the tab content animation. */
+private val TAB_ORDER = listOf(Tab.Chats, Tab.Users, Tab.Channels, Tab.Settings, Tab.Menu)
 
 /** Every screen outside the four main tabs. */
 private sealed interface Destination {
@@ -728,6 +743,10 @@ private fun SignedInApp(
                             org.holidaylink.app.ui.UnreadCounts.byPeer[peer] = row.unread
                         }
                     }
+                }
+                val totalUnread = rows.sumOf { it.unread }
+                if (org.holidaylink.app.ui.UnreadCounts.total.intValue != totalUnread) {
+                    org.holidaylink.app.ui.UnreadCounts.total.intValue = totalUnread
                 }
                 if (!primed) {
                     rows.forEach { lastUnread[it.id] = it.unread }
@@ -1343,8 +1362,15 @@ private fun TabShell(
                 onProfile = onOpenProfileTab
             )
 
-            Box(Modifier.weight(1f).fillMaxWidth()) {
-                when (tab) {
+            val appSettings = AppSettings.state
+            TabContentSwitcher(
+                style = tabAnimFromId(appSettings.tabAnimation),
+                current = tab,
+                order = TAB_ORDER,
+                enabled = appSettings.animationsEnabled && !appSettings.performanceMode,
+                modifier = Modifier.weight(1f).fillMaxWidth()
+            ) { currentTab ->
+                when (currentTab) {
                     Tab.Chats -> ChatsScreen(
                         api = api,
                         currentUserId = me?.id.orEmpty(),
@@ -1508,7 +1534,9 @@ private fun GlassStatusRow(api: Api, me: Me?, onOpenStatus: () -> Unit, onPostSt
             // cached snapshots too, and linkedMapOf then keeps each author's newest status.
             val docs = snap.documents
                 .filter { (it.safeTimestamp("expiresAt")?.toDate()?.time ?: 0L) > ServerClock.nowMs() }
-                .sortedByDescending { it.safeTimestampSeconds("createdAt") }
+                .sortedByDescending {
+                    it.safeTimestamp("createdAt")?.toDate()?.time ?: it.safeTimestamp("expiresAt")?.toDate()?.time ?: 0L
+                }
             val unknown = docs.mapNotNull { it.getString("userId") }
                 .filter { it.isNotBlank() && StatusStripCache.profiles[it] == null }.distinct()
             val resolved = if (unknown.isEmpty()) emptyMap() else {
@@ -1543,7 +1571,8 @@ private fun GlassStatusRow(api: Api, me: Me?, onOpenStatus: () -> Unit, onPostSt
         runCatching {
             val now = ServerClock.now()
             val query = FirebaseBackend.db.collection("statuses")
-                .whereGreaterThan("expiresAt", now).orderBy("expiresAt")
+                .whereGreaterThan("expiresAt", now)
+                .orderBy("expiresAt", com.google.firebase.firestore.Query.Direction.DESCENDING)
             if (people.isEmpty()) {
                 runCatching { build(query.get(com.google.firebase.firestore.Source.CACHE).await()) }
             }
@@ -1617,6 +1646,37 @@ private fun GlassBottomBar(tab: Tab, onTab: (Tab) -> Unit, onMenu: () -> Unit, o
     // Telegram style: a floating, translucent pill over a soft scrim so the page behind it
     // stays visible. The pill carries exactly one hairline edge — an elevation shadow *and* a
     // border together read as a second outline on top of the first.
+    val items = listOf(
+        Triple(Tab.Chats, R.drawable.ic_tg_chats, tr("Chats")),
+        Triple(Tab.Users, R.drawable.ic_tg_users, "Users"),
+        Triple(Tab.Channels, R.drawable.ic_tg_channels, "Channels"),
+        Triple(Tab.Settings, R.drawable.ic_tg_settings, tr("Settings")),
+        Triple(Tab.Menu, R.drawable.ic_tg_menu, "Menu")
+    )
+    val unreadTotal = org.holidaylink.app.ui.UnreadCounts.total.intValue
+    var barWidthPx by remember { mutableIntStateOf(0) }
+    val density = LocalDensity.current
+    val selectedIndex = items.indexOfFirst { it.first == tab }.coerceAtLeast(0)
+    val slotWidth = with(density) { (barWidthPx / items.size).toDp() }
+    val pillWidth = (slotWidth - 4.dp).coerceAtLeast(0.dp)
+
+    // Liquid glass blob: one capsule that slides between slots on a soft spring. Its speed
+    // drives a gooey stretch — elongated along the travel direction and slightly squashed —
+    // so it pulls itself across and wobbles back like a droplet instead of a rigid pill.
+    val slide = remember { Animatable(selectedIndex.toFloat()) }
+    val settingsNow = AppSettings.state
+    val reduceMotion = !settingsNow.animationsEnabled || settingsNow.performanceMode
+    LaunchedEffect(selectedIndex, reduceMotion) {
+        if (reduceMotion) slide.snapTo(selectedIndex.toFloat())
+        else slide.animateTo(
+            targetValue = selectedIndex.toFloat(),
+            // Low damping leaves a visible overshoot-and-settle wobble at each stop.
+            animationSpec = spring(dampingRatio = 0.56f, stiffness = 340f)
+        )
+    }
+    val slotPx = if (items.isEmpty()) 0f else barWidthPx / items.size.toFloat()
+    val stretch = (abs(slide.velocity) * 0.036f).coerceIn(0f, 0.38f)
+    val progress = slide.value
     Box(
         Modifier
             .fillMaxWidth()
@@ -1634,43 +1694,106 @@ private fun GlassBottomBar(tab: Tab, onTab: (Tab) -> Unit, onMenu: () -> Unit, o
             .navigationBarsPadding()
             .padding(horizontal = 16.dp, vertical = 6.dp)
     ) {
-        Row(
+        Box(
             Modifier.fillMaxWidth()
                 .clip(shape)
-                .background(scheme.surface.copy(alpha = 0.9f))
+                .background(scheme.surface.copy(alpha = 0.86f))
                 .border(0.6.dp, scheme.outlineVariant.copy(alpha = 0.45f), shape)
-                .padding(horizontal = 4.dp, vertical = 4.dp),
-            horizontalArrangement = Arrangement.SpaceEvenly, verticalAlignment = Alignment.CenterVertically
+                .padding(horizontal = 4.dp, vertical = 4.dp)
         ) {
-            val items = listOf(
-                Triple(Tab.Chats, R.drawable.ic_tg_chats, tr("Chats")),
-                Triple(Tab.Users, R.drawable.ic_tg_users, "Users"),
-                Triple(Tab.Channels, R.drawable.ic_tg_channels, "Channels"),
-                Triple(Tab.Settings, R.drawable.ic_tg_settings, tr("Settings")),
-                Triple(Tab.Menu, R.drawable.ic_tg_menu, "Menu")
-            )
-            items.forEach { (entry, iconRes, title) ->
-                val selected = tab == entry
-                val tint = if (selected) scheme.primary else scheme.onSurfaceVariant
-                Column(
-                    Modifier.weight(1f).clip(RoundedCornerShape(22.dp))
-                        .clickable { haptics.tick(); when (entry) { Tab.Menu -> onMenu(); Tab.Settings -> onSettings(); else -> onTab(entry) } }
-                        .padding(vertical = 4.dp), horizontalAlignment = Alignment.CenterHorizontally
-                ) {
+            Box(Modifier.fillMaxWidth().clip(shape).onSizeChanged { barWidthPx = it.width }) {
+                if (barWidthPx > 0) {
                     Box(
-                        Modifier.clip(CircleShape)
-                            .background(if (selected) scheme.primary.copy(alpha = 0.12f) else Color.Transparent)
-                            .padding(horizontal = 16.dp, vertical = 4.dp),
-                        contentAlignment = Alignment.Center
+                        Modifier
+                            .width(pillWidth)
+                            .height(52.dp)
+                            .graphicsLayer {
+                                // Scale pivots on the capsule's center, so the center stays fixed:
+                                // translate the base center onto the blob's current slot position.
+                                val centerX = slotPx * (progress + 0.5f)
+                                translationX = centerX - size.width / 2f
+                                scaleX = 1f + stretch
+                                scaleY = 1f - stretch * 0.32f
+                                transformOrigin = TransformOrigin.Center
+                            }
+                            .clip(shape)
+                            .background(
+                                Brush.linearGradient(
+                                    listOf(
+                                        scheme.primary.copy(alpha = 0.22f),
+                                        Color(0xFF00D9FF).copy(alpha = 0.15f)
+                                    )
+                                )
+                            )
+                            .border(1.dp, scheme.primary.copy(alpha = 0.28f), shape)
                     ) {
-                        Icon(
-                            painter = androidx.compose.ui.res.painterResource(iconRes),
-                            contentDescription = title,
-                            tint = tint,
-                            modifier = Modifier.size(24.dp)
+                        // Specular sheen along the top edge sells the liquid-glass read while moving.
+                        Box(
+                            Modifier
+                                .fillMaxWidth()
+                                .height(20.dp)
+                                .background(
+                                    Brush.verticalGradient(
+                                        listOf(
+                                            Color.White.copy(alpha = 0.30f),
+                                            Color.White.copy(alpha = 0f)
+                                        )
+                                    )
+                                )
                         )
                     }
-                    Text(title, color = tint, fontSize = 10.sp, fontWeight = if (selected) FontWeight.Bold else FontWeight.Normal)
+                }
+                Row(Modifier.fillMaxWidth(), verticalAlignment = Alignment.CenterVertically) {
+                    items.forEachIndexed { index, (entry, iconRes, title) ->
+                        val selected = index == selectedIndex
+                        val tint by animateColorAsState(
+                            targetValue = if (selected) scheme.primary else scheme.onSurfaceVariant,
+                            animationSpec = tween(220),
+                            label = "navTabTint"
+                        )
+                        Column(
+                            Modifier.weight(1f).height(52.dp).clip(shape)
+                                .clickable { haptics.tick(); when (entry) { Tab.Menu -> onMenu(); Tab.Settings -> onSettings(); else -> onTab(entry) } },
+                            horizontalAlignment = Alignment.CenterHorizontally,
+                            verticalArrangement = Arrangement.Center
+                        ) {
+                            Box(contentAlignment = Alignment.Center) {
+                                Icon(
+                                    painter = androidx.compose.ui.res.painterResource(iconRes),
+                                    contentDescription = title,
+                                    tint = tint,
+                                    modifier = Modifier.size(24.dp)
+                                )
+                                if (entry == Tab.Chats && unreadTotal > 0) {
+                                    Box(
+                                        Modifier.align(Alignment.TopEnd)
+                                            .offset(x = 10.dp, y = (-6).dp)
+                                            .defaultMinSize(minWidth = 16.dp, minHeight = 16.dp)
+                                            .clip(CircleShape)
+                                            .background(Color(0xFFEF4444))
+                                            .padding(horizontal = 4.dp, vertical = 1.dp),
+                                        contentAlignment = Alignment.Center
+                                    ) {
+                                        Text(
+                                            if (unreadTotal > 99) "99+" else unreadTotal.toString(),
+                                            color = Color.White,
+                                            fontSize = 9.sp,
+                                            fontWeight = FontWeight.Bold,
+                                            lineHeight = 11.sp
+                                        )
+                                    }
+                                }
+                            }
+                            Spacer(Modifier.height(2.dp))
+                            Text(
+                                title,
+                                color = tint,
+                                fontSize = 10.sp,
+                                fontWeight = if (selected) FontWeight.Bold else FontWeight.Normal,
+                                maxLines = 1
+                            )
+                        }
+                    }
                 }
             }
         }

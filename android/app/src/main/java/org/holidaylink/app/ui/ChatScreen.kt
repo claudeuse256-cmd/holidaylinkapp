@@ -11,10 +11,19 @@ import android.view.WindowManager
 import android.Manifest
 import androidx.activity.compose.rememberLauncherForActivityResult
 import androidx.activity.result.contract.ActivityResultContracts
+import androidx.compose.animation.core.RepeatMode
+import androidx.compose.animation.core.Spring
+import androidx.compose.animation.core.animateDpAsState
+import androidx.compose.animation.core.animateFloat
+import androidx.compose.animation.core.infiniteRepeatable
+import androidx.compose.animation.core.rememberInfiniteTransition
+import androidx.compose.animation.core.spring
+import androidx.compose.animation.core.tween
 import androidx.compose.foundation.ExperimentalFoundationApi
 import androidx.compose.foundation.Image
 import androidx.compose.foundation.background
-import androidx.compose.foundation.gestures.detectDragGestures
+import androidx.compose.foundation.gestures.awaitEachGesture
+import androidx.compose.foundation.gestures.awaitFirstDown
 import androidx.compose.foundation.gestures.detectHorizontalDragGestures
 import androidx.compose.foundation.gestures.detectTapGestures
 import androidx.compose.foundation.clickable
@@ -46,6 +55,7 @@ import androidx.compose.foundation.lazy.rememberLazyListState
 import androidx.compose.foundation.lazy.grid.GridCells
 import androidx.compose.foundation.lazy.grid.LazyVerticalGrid
 import androidx.compose.foundation.lazy.grid.items as gridItems
+import androidx.compose.foundation.shape.CircleShape
 import androidx.compose.foundation.shape.RoundedCornerShape
 import androidx.compose.foundation.text.BasicTextField
 import androidx.compose.material.icons.Icons
@@ -68,6 +78,7 @@ import androidx.compose.material.icons.filled.Forward
 import androidx.compose.material.icons.filled.Info
 import androidx.compose.material.icons.filled.KeyboardArrowDown
 import androidx.compose.material.icons.filled.KeyboardVoice
+import androidx.compose.material.icons.filled.Lock
 import androidx.compose.material.icons.filled.Mic
 import androidx.compose.material.icons.filled.MoreVert
 import androidx.compose.material.icons.filled.Wallpaper
@@ -113,10 +124,12 @@ import androidx.compose.runtime.getValue
 import androidx.compose.runtime.mutableIntStateOf
 import androidx.compose.runtime.mutableFloatStateOf
 import androidx.compose.runtime.mutableLongStateOf
+import androidx.compose.runtime.mutableStateListOf
 import androidx.compose.runtime.mutableStateOf
 import androidx.compose.runtime.remember
 import androidx.compose.runtime.produceState
 import androidx.compose.runtime.rememberCoroutineScope
+import androidx.compose.runtime.rememberUpdatedState
 import androidx.compose.runtime.setValue
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
@@ -846,8 +859,11 @@ fun ChatScreen(
             if (instance.start()) {
                 recorder = instance
                 recordingMs = 0L
+                amplitude = 0
                 recLocked = true
                 recPaused = false
+                holding = false
+                ChatSounds.playRecordStart(appContext)
             } else {
                 scope.launch { snackbar.showSnackbar("The microphone is unavailable right now.") }
             }
@@ -855,13 +871,16 @@ fun ChatScreen(
     }
 
     fun beginRecording(locked: Boolean) {
+        if (recorder != null) return
         if (hasMicPermission(context)) {
             val instance = VoiceRecorder(context)
             if (instance.start()) {
                 recorder = instance
                 recordingMs = 0L
+                amplitude = 0
                 recLocked = locked
                 recPaused = false
+                ChatSounds.playRecordStart(appContext)
             } else {
                 scope.launch { snackbar.showSnackbar("The microphone is unavailable right now.") }
             }
@@ -875,9 +894,16 @@ fun ChatScreen(
         recorder = null
         recLocked = false
         recPaused = false
+        amplitude = 0
         val clip = active.stop()
-        if (!sendIt || clip == null) {
-            if (clip != null) runCatching { clip.file.delete() }
+        if (clip == null) {
+            ChatSounds.playRecordStop(appContext)
+            if (sendIt) scope.launch { snackbar.showSnackbar("Hold to record, or slide up to lock") }
+            return
+        }
+        if (!sendIt) {
+            ChatSounds.playRecordStop(appContext)
+            runCatching { clip.file.delete() }
             return
         }
         val reply = replyingTo
@@ -911,7 +937,7 @@ fun ChatScreen(
 
     LaunchedEffect(recorder != null) {
         while (recorder != null) {
-            delay(120)
+            delay(45)
             val active = recorder ?: break
             if (!active.paused) {
                 active.sample()
@@ -1179,7 +1205,7 @@ fun ChatScreen(
                     replyPreview = replyingTo?.let { replyPreviewOf(it).take(80) },
                     onCancelReply = { replyingTo = null; editingId = null; draft = "" },
                     sending = sending || uploading,
-                    recording = recorder != null,
+                    recording = recording,
                     recordingMs = recordingMs,
                     amplitude = amplitude,
                     recLocked = recLocked,
@@ -1189,16 +1215,10 @@ fun ChatScreen(
                     onAttach = { showAttach = true },
                     onStickers = { showStickers = true },
                     onSend = { send() },
-                    onStartRecording = { beginRecording(locked = true); holding = false },
-                    onHoldRecording = { beginRecording(locked = false); holding = true },
-                    onStopRecording = { finishRecording(sendIt = true) },
-                    onCancelRecording = { finishRecording(sendIt = false) },
-                    onTogglePause = {
-                        recorder?.let {
-                            if (it.setPaused(!it.paused)) recPaused = it.paused
-                        }
+                    onPressStart = {
+                        beginRecording(locked = false)
+                        holding = recorder != null
                     },
-                    onLockRecording = { recLocked = true },
                     onReleaseHold = {
                         if (holding && recorder != null && !recLocked) {
                             holding = false
@@ -1207,8 +1227,25 @@ fun ChatScreen(
                             holding = false
                         }
                     },
-                    onShowRecordHint = {
-                        scope.launch { snackbar.showSnackbar("Hold to record, or hold and slide up to lock") }
+                    onSlideLock = {
+                        if (recorder != null && !recLocked) {
+                            recLocked = true
+                            holding = false
+                            ChatSounds.playRecordLock(appContext)
+                        }
+                    },
+                    onSlideCancel = {
+                        if (recorder != null && !recLocked) {
+                            holding = false
+                            finishRecording(sendIt = false)
+                        }
+                    },
+                    onStopRecording = { finishRecording(sendIt = true) },
+                    onCancelRecording = { finishRecording(sendIt = false) },
+                    onTogglePause = {
+                        recorder?.let {
+                            if (it.setPaused(!it.paused)) recPaused = it.paused
+                        }
                     }
                 )
                 }
@@ -2789,16 +2826,14 @@ private fun ChatComposer(
     onAttach: () -> Unit,
     onStickers: () -> Unit,
     onSend: () -> Unit,
-    onStartRecording: () -> Unit,
-    onHoldRecording: () -> Unit,
+    onPressStart: () -> Unit,
     onReleaseHold: () -> Unit,
-    onShowRecordHint: () -> Unit,
+    onSlideLock: () -> Unit,
+    onSlideCancel: () -> Unit,
     onStopRecording: () -> Unit,
     onCancelRecording: () -> Unit,
-    onTogglePause: () -> Unit,
-    onLockRecording: () -> Unit
+    onTogglePause: () -> Unit
 ) {
-    val haptics = rememberHaptics()
     Column(
         Modifier.fillMaxWidth()
             .padding(horizontal = 12.dp, vertical = 8.dp)
@@ -2825,105 +2860,20 @@ private fun ChatComposer(
             }
             Spacer(Modifier.height(6.dp))
         }
-        if (recording) {
-            // Telegram-style: hold to record, slide up to lock, slide left to cancel.
-            var dragX by remember { mutableStateOf(0f) }
-            var dragY by remember { mutableStateOf(0f) }
-            val bars = remember { androidx.compose.runtime.mutableStateListOf<Int>() }
-            LaunchedEffect(amplitude, recordingMs) {
-                if (recording) {
-                    bars.add(amplitude.coerceIn(2, 100))
-                    while (bars.size > 40) bars.removeAt(0)
-                }
-            }
-            Row(
-                Modifier.fillMaxWidth()
-                    .clip(RoundedCornerShape(22.dp))
-                    .background(MaterialTheme.colorScheme.surfaceContainerHigh)
-                    .pointerInput(Unit) {
-                        detectDragGestures(
-                            onDrag = { change, dragAmount ->
-                                change.consume()
-                                dragX += dragAmount.x
-                                dragY += dragAmount.y
-                                if (dragX < -160) {
-                                    dragX = 0f; dragY = 0f
-                                    haptics.longPress()
-                                    onCancelRecording()
-                                } else if (dragY < -160) {
-                                    dragY = 0f
-                                    haptics.confirm()
-                                    onLockRecording()
-                                }
-                            },
-                            onDragEnd = { dragX = 0f; dragY = 0f }
-                        )
-                    }
-                    .padding(horizontal = 8.dp, vertical = 6.dp),
-                verticalAlignment = Alignment.CenterVertically
-            ) {
-                Icon(
-                    Icons.Default.Mic, null, tint = MaterialTheme.colorScheme.error,
-                    modifier = Modifier.size(22.dp)
-                )
-                Spacer(Modifier.width(8.dp))
-                Text(
-                    "%d:%02d".format(recordingMs / 60000, (recordingMs / 1000) % 60),
-                    style = MaterialTheme.typography.bodyMedium,
-                    fontWeight = FontWeight.Bold,
-                    color = if (recPaused) MaterialTheme.colorScheme.onSurfaceVariant else MaterialTheme.colorScheme.error
-                )
-                Spacer(Modifier.width(8.dp))
-                // Live waveform bars (Telegram-style), not a flat line.
-                Row(
-                    Modifier.weight(1f).height(28.dp),
-                    verticalAlignment = Alignment.CenterVertically,
-                    horizontalArrangement = Arrangement.spacedBy(2.dp)
-                ) {
-                    bars.takeLast(28).forEach { level ->
-                        Box(
-                            Modifier
-                                .width(3.dp)
-                                .height((4 + (level / 100f) * 22).dp)
-                                .clip(RoundedCornerShape(2.dp))
-                                .background(MaterialTheme.colorScheme.primary.copy(alpha = 0.75f))
-                        )
-                    }
-                }
-                IconButton(onClick = onTogglePause) {
-                    Icon(
-                        if (recPaused) Icons.Default.PlayArrow else Icons.Default.Pause,
-                        if (recPaused) "Resume" else "Pause"
-                    )
-                }
-                IconButton(
-                    onClick = { onListenOnceChange(!listenOnce) },
-                    modifier = Modifier.size(40.dp)
-                ) {
-                    Icon(
-                        Icons.Default.VisibilityOff, "Listen once",
-                        tint = if (listenOnce) MaterialTheme.colorScheme.primary
-                        else MaterialTheme.colorScheme.onSurfaceVariant
-                    )
-                }
-                IconButton(onClick = onStopRecording) {
-                    Icon(Icons.AutoMirrored.Filled.Send, "Send", tint = MaterialTheme.colorScheme.primary)
-                }
-                IconButton(onClick = onCancelRecording) {
-                    Icon(Icons.Default.Delete, "Delete", tint = MaterialTheme.colorScheme.error)
-                }
-            }
-            if (!recLocked) {
-                Text(
-                    "Hold to record • slide up to lock • slide left to delete",
-                    style = MaterialTheme.typography.labelSmall,
-                    color = MaterialTheme.colorScheme.onSurfaceVariant,
-                    modifier = Modifier.padding(start = 12.dp, top = 4.dp)
-                )
-            }
-            return
-        }
         Row(verticalAlignment = Alignment.Bottom) {
+            if (recording) {
+                RecordingBar(
+                    modifier = Modifier.weight(1f),
+                    recordingMs = recordingMs,
+                    amplitude = amplitude,
+                    recLocked = recLocked,
+                    recPaused = recPaused,
+                    listenOnce = listenOnce,
+                    onListenOnceChange = onListenOnceChange,
+                    onTogglePause = onTogglePause,
+                    onCancelRecording = onCancelRecording
+                )
+            } else {
             // Telegram-style: emoji at left, rounded input with attach inside, mic/send at right.
             Row(
                 modifier = Modifier.weight(1f)
@@ -2956,10 +2906,11 @@ private fun ChatComposer(
                     Icon(Icons.Default.AttachFile, "Attach", tint = MaterialTheme.colorScheme.onSurfaceVariant)
                 }
             }
+            }
             Spacer(Modifier.width(6.dp))
-            if (draft.isNotBlank() || editingId != null) {
+            if (!recording && (draft.isNotBlank() || editingId != null)) {
                 Box(
-                    Modifier.size(48.dp).clip(androidx.compose.foundation.shape.CircleShape)
+                    Modifier.size(48.dp).clip(CircleShape)
                         .background(MaterialTheme.colorScheme.primary)
                         .clickable(onClick = onSend),
                     contentAlignment = Alignment.Center
@@ -2967,32 +2918,268 @@ private fun ChatComposer(
                     Icon(Icons.AutoMirrored.Filled.Send, "Send", tint = MaterialTheme.colorScheme.onPrimary)
                 }
             } else {
-                // Telegram-style: press and hold to record, release to send, slide up to lock, slide left to cancel.
-                val haptics = rememberHaptics()
-                Box(
-                    Modifier.size(48.dp).clip(androidx.compose.foundation.shape.CircleShape)
-                        .background(MaterialTheme.colorScheme.primary)
-                        .pointerInput(Unit) {
-                            var longPressed = false; detectTapGestures(onLongPress = { longPressed = true; haptics.longPress(); onHoldRecording()
-                                },
-                                onPress = {
-                                    longPressed = false; val released = tryAwaitRelease()
-                                    if (released) {
-                                        if (longPressed) {
-                                            haptics.confirm()
-                                            onReleaseHold()
-                                        } else {
-                                            haptics.longPress()
-                                            onShowRecordHint()
-                                        }
-                                    }
-                                }
-                            )
-                        },
-                    contentAlignment = Alignment.Center
-                ) {
-                    Icon(Icons.Default.Mic, "Voice message", tint = MaterialTheme.colorScheme.onPrimary)
+                RecordButton(
+                    recording = recording,
+                    locked = recLocked,
+                    paused = recPaused,
+                    onPressStart = onPressStart,
+                    onReleaseHold = onReleaseHold,
+                    onSlideLock = onSlideLock,
+                    onSlideCancel = onSlideCancel,
+                    onLockedSend = onStopRecording
+                )
+            }
+        }
+        if (recording && !recLocked) {
+            Text(
+                "Slide up to lock  •  Slide left to cancel",
+                style = MaterialTheme.typography.labelSmall,
+                color = MaterialTheme.colorScheme.onSurfaceVariant,
+                modifier = Modifier.padding(start = 14.dp, top = 5.dp)
+            )
+        }
+    }
+}
+
+@Composable
+private fun RecordingBar(
+    modifier: Modifier,
+    recordingMs: Long,
+    amplitude: Int,
+    recLocked: Boolean,
+    recPaused: Boolean,
+    listenOnce: Boolean,
+    onListenOnceChange: (Boolean) -> Unit,
+    onTogglePause: () -> Unit,
+    onCancelRecording: () -> Unit
+) {
+    // One real amplitude sample roughly every 90 ms, like the scrolling voice waves in
+    // WhatsApp and Telegram. Samples are already dB-scaled 0..100 by VoiceRecorder.
+    val bars = remember { mutableStateListOf<Int>() }
+    var lastBarMs by remember { mutableLongStateOf(-100L) }
+    LaunchedEffect(recordingMs, amplitude) {
+        if (recordingMs > 0 && recordingMs - lastBarMs >= 90) {
+            bars.add(amplitude.coerceIn(4, 100))
+            while (bars.size > 40) bars.removeAt(0)
+            lastBarMs = recordingMs
+        }
+    }
+    val dotTransition = rememberInfiniteTransition(label = "recDot")
+    val dotAlpha by dotTransition.animateFloat(
+        initialValue = 0.3f,
+        targetValue = 1f,
+        animationSpec = infiniteRepeatable(tween(durationMillis = 600), repeatMode = RepeatMode.Reverse),
+        label = "recDotAlpha"
+    )
+    Row(
+        modifier.height(56.dp)
+            .clip(RoundedCornerShape(24.dp))
+            .background(MaterialTheme.colorScheme.surfaceContainerHigh)
+            .padding(horizontal = 12.dp),
+        verticalAlignment = Alignment.CenterVertically
+    ) {
+        if (recLocked) {
+            Icon(
+                Icons.Default.Lock, "Recording locked",
+                Modifier.size(15.dp),
+                tint = MaterialTheme.colorScheme.onSurfaceVariant
+            )
+        } else {
+            Box(
+                Modifier.size(8.dp).clip(CircleShape).background(
+                    MaterialTheme.colorScheme.error.copy(alpha = if (recPaused) 0.3f else dotAlpha)
+                )
+            )
+        }
+        Spacer(Modifier.width(8.dp))
+        Text(
+            "%d:%02d".format(recordingMs / 60000, (recordingMs / 1000) % 60),
+            style = MaterialTheme.typography.bodyMedium,
+            fontWeight = FontWeight.Bold,
+            color = if (recPaused) MaterialTheme.colorScheme.onSurfaceVariant else MaterialTheme.colorScheme.error
+        )
+        Spacer(Modifier.width(10.dp))
+        // Live amplitude waveform (WhatsApp / Telegram style).
+        Row(
+            Modifier.weight(1f).height(32.dp),
+            verticalAlignment = Alignment.CenterVertically,
+            horizontalArrangement = Arrangement.spacedBy(2.dp)
+        ) {
+            val shown = bars.takeLast(26)
+            if (shown.isEmpty()) {
+                repeat(26) {
+                    Box(
+                        Modifier.width(3.dp).height(4.dp).clip(RoundedCornerShape(2.dp))
+                            .background(MaterialTheme.colorScheme.primary.copy(alpha = 0.35f))
+                    )
                 }
+            } else {
+                shown.forEach { level ->
+                    val barHeight by animateDpAsState(
+                        targetValue = (5 + (level.coerceIn(0, 100) / 100f) * 27f).dp,
+                        animationSpec = tween(durationMillis = 110),
+                        label = "waveBarHeight"
+                    )
+                    Box(
+                        Modifier.width(3.dp).height(barHeight).clip(RoundedCornerShape(2.dp))
+                            .background(
+                                if (recPaused) MaterialTheme.colorScheme.onSurfaceVariant.copy(alpha = 0.45f)
+                                else MaterialTheme.colorScheme.primary.copy(alpha = 0.85f)
+                            )
+                    )
+                }
+            }
+        }
+        if (recLocked) {
+            IconButton(onClick = onTogglePause, modifier = Modifier.size(40.dp)) {
+                Icon(
+                    if (recPaused) Icons.Default.PlayArrow else Icons.Default.Pause,
+                    if (recPaused) "Resume" else "Pause"
+                )
+            }
+            IconButton(
+                onClick = { onListenOnceChange(!listenOnce) },
+                modifier = Modifier.size(40.dp)
+            ) {
+                Icon(
+                    Icons.Default.VisibilityOff, "Listen once",
+                    tint = if (listenOnce) MaterialTheme.colorScheme.primary
+                    else MaterialTheme.colorScheme.onSurfaceVariant
+                )
+            }
+            IconButton(onClick = onCancelRecording, modifier = Modifier.size(40.dp)) {
+                Icon(Icons.Default.Delete, "Delete", tint = MaterialTheme.colorScheme.error)
+            }
+        }
+    }
+}
+
+/**
+ * The mic button, WhatsApp/Telegram style:
+ *  - press down starts recording immediately (no long-press delay) and the button springs
+ *    from 48dp to 64dp with a pulsing ring, vibration and a start blip;
+ *  - keep holding to record, release to send;
+ *  - slide up past the threshold to lock hands-free (the button turns into Send);
+ *  - slide left past the threshold to cancel and discard the clip.
+ *
+ * pointerInput uses rememberUpdatedState so the same press gesture survives the
+ * recomposition that swaps the input bar for the recording bar.
+ */
+@Composable
+private fun RecordButton(
+    recording: Boolean,
+    locked: Boolean,
+    paused: Boolean,
+    onPressStart: () -> Unit,
+    onReleaseHold: () -> Unit,
+    onSlideLock: () -> Unit,
+    onSlideCancel: () -> Unit,
+    onLockedSend: () -> Unit
+) {
+    val haptics = rememberHaptics()
+    val density = androidx.compose.ui.platform.LocalDensity.current
+    val lockPx = remember(density) { with(density) { 64.dp.toPx() } }
+    val cancelPx = remember(density) { with(density) { 110.dp.toPx() } }
+    val lockedState = rememberUpdatedState(locked)
+    val pressStartState = rememberUpdatedState(onPressStart)
+    val releaseState = rememberUpdatedState(onReleaseHold)
+    val slideLockState = rememberUpdatedState(onSlideLock)
+    val slideCancelState = rememberUpdatedState(onSlideCancel)
+    val lockedSendState = rememberUpdatedState(onLockedSend)
+
+    val buttonSize by animateDpAsState(
+        targetValue = if (recording && !locked) 64.dp else 48.dp,
+        animationSpec = spring(dampingRatio = Spring.DampingRatioMediumBouncy, stiffness = Spring.StiffnessMedium),
+        label = "recordButtonSize"
+    )
+    val pulse = rememberInfiniteTransition(label = "recordPulse")
+    val pulseScale by pulse.animateFloat(
+        initialValue = 1f,
+        targetValue = 1.18f,
+        animationSpec = infiniteRepeatable(tween(durationMillis = 650), repeatMode = RepeatMode.Reverse),
+        label = "recordPulseScale"
+    )
+    val pulseAlpha by pulse.animateFloat(
+        initialValue = 0.35f,
+        targetValue = 0.08f,
+        animationSpec = infiniteRepeatable(tween(durationMillis = 650), repeatMode = RepeatMode.Reverse),
+        label = "recordPulseAlpha"
+    )
+
+    Box(contentAlignment = Alignment.Center) {
+        if (recording && !locked && !paused) {
+            Box(
+                Modifier.size(buttonSize).graphicsLayer {
+                    scaleX = pulseScale
+                    scaleY = pulseScale
+                    alpha = pulseAlpha
+                }.clip(CircleShape).background(MaterialTheme.colorScheme.error)
+            )
+        }
+        Box(
+            Modifier.size(buttonSize).clip(CircleShape)
+                .background(MaterialTheme.colorScheme.primary)
+                .pointerInput(lockPx, cancelPx) {
+                    awaitEachGesture {
+                        val down = awaitFirstDown(requireUnconsumed = false)
+                        down.consume()
+                        if (lockedState.value) {
+                            // Locked hands-free: the enlarged button is now Send.
+                            haptics.confirm()
+                            lockedSendState.value()
+                            return@awaitEachGesture
+                        }
+                        haptics.longPress()
+                        pressStartState.value()
+                        val start = down.position
+                        var lockedNow = false
+                        var cancelled = false
+                        while (true) {
+                            val event = awaitPointerEvent()
+                            val change = event.changes.firstOrNull { it.id == down.id } ?: break
+                            if (!change.pressed) {
+                                change.consume()
+                                break
+                            }
+                            change.consume()
+                            if (!lockedNow && !cancelled) {
+                                val dx = change.position.x - start.x
+                                val dy = change.position.y - start.y
+                                if (dy < -lockPx) {
+                                    lockedNow = true
+                                    haptics.confirm()
+                                    slideLockState.value()
+                                } else if (dx < -cancelPx) {
+                                    cancelled = true
+                                    haptics.longPress()
+                                    slideCancelState.value()
+                                }
+                            }
+                        }
+                        if (!lockedNow && !cancelled) {
+                            haptics.confirm()
+                            releaseState.value()
+                        }
+                    }
+                },
+            contentAlignment = Alignment.Center
+        ) {
+            when {
+                locked -> Icon(
+                    Icons.AutoMirrored.Filled.Send, "Send voice message",
+                    tint = MaterialTheme.colorScheme.onPrimary,
+                    modifier = Modifier.size(24.dp)
+                )
+                recording -> Icon(
+                    Icons.Default.Mic, "Recording",
+                    tint = MaterialTheme.colorScheme.onPrimary,
+                    modifier = Modifier.size(28.dp)
+                )
+                else -> Icon(
+                    Icons.Default.Mic, "Voice message",
+                    tint = MaterialTheme.colorScheme.onPrimary,
+                    modifier = Modifier.size(24.dp)
+                )
             }
         }
     }

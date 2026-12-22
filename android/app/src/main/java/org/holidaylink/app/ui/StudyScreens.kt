@@ -19,6 +19,7 @@ import androidx.compose.foundation.lazy.LazyColumn
 import androidx.compose.foundation.lazy.items
 import androidx.compose.foundation.rememberScrollState
 import androidx.compose.foundation.shape.RoundedCornerShape
+import androidx.compose.foundation.text.KeyboardOptions
 import androidx.compose.foundation.verticalScroll
 import androidx.compose.material.icons.Icons
 import androidx.compose.material.icons.automirrored.filled.ArrowBack
@@ -70,6 +71,7 @@ import androidx.compose.ui.draw.clip
 import androidx.compose.ui.platform.LocalContext
 import androidx.compose.ui.platform.LocalLifecycleOwner
 import androidx.compose.ui.text.font.FontWeight
+import androidx.compose.ui.text.input.KeyboardType
 import androidx.compose.ui.text.style.TextOverflow
 import androidx.compose.ui.unit.dp
 import androidx.lifecycle.Lifecycle
@@ -740,6 +742,11 @@ fun PapersScreen(api: Api, onBack: () -> Unit) {
     var paymentMessage by remember { mutableStateOf("") }
     var pendingReference by remember { mutableStateOf("") }
     var pendingPaymentLabel by remember { mutableStateOf("") }
+    var phoneDialogOpen by remember { mutableStateOf(false) }
+    var phoneInput by remember { mutableStateOf("") }
+    var phoneError by remember { mutableStateOf("") }
+    var pendingUnlockPaperId by remember { mutableStateOf<String?>(null) }
+    var pendingUnlockLabel by remember { mutableStateOf("") }
     var verifyDialogOpen by remember { mutableStateOf(false) }
 
     fun paperPriceOf(p: Map<String, Any?>): Long {
@@ -780,16 +787,28 @@ fun PapersScreen(api: Api, onBack: () -> Unit) {
         onDispose { lifecycleOwner.lifecycle.removeObserver(observer) }
     }
 
-    fun startPaymentFor(paperId: String?, label: String) {
+    fun startPaymentFor(paperId: String?, label: String, phoneOverride: String? = null) {
         if (uid.isBlank()) {
             paymentMessage = "Sign in to unlock papers."
             return
         }
         if (paymentBusy) return
+        val phone = (phoneOverride ?: phoneInput).trim().ifBlank { access?.billingPhone?.trim().orEmpty() }
+        // Always prompt so the user confirms/edits the mobile money number to pay from.
+        if (phoneOverride == null) {
+            if (phoneInput.isBlank() && phone.isNotBlank()) phoneInput = phone
+            phoneError = ""
+            paymentMessage = ""
+            pendingUnlockPaperId = paperId
+            pendingUnlockLabel = label
+            phoneDialogOpen = true
+            return
+        }
+        phoneInput = phone
         paymentBusy = true
         paymentMessage = ""
         scope.launch {
-            val res = PapersAccessApi.startPayment(context, uid, paperId, access?.billingPhone)
+            val res = PapersAccessApi.startPayment(context, uid, paperId, phone)
             paymentBusy = false
             res.onSuccess { started ->
                 pendingReference = started.reference
@@ -911,6 +930,63 @@ fun PapersScreen(api: Api, onBack: () -> Unit) {
         v?.takeIf { it > 0 }
     }
 
+    LaunchedEffect(access?.billingPhone) {
+        val p = access?.billingPhone?.trim().orEmpty()
+        if (p.isNotBlank() && phoneInput.isBlank()) phoneInput = p
+    }
+
+    if (phoneDialogOpen) {
+        AlertDialog(
+            onDismissRequest = { if (!paymentBusy) phoneDialogOpen = false },
+            title = { Text("Mobile money number") },
+            text = {
+                Column(verticalArrangement = Arrangement.spacedBy(8.dp)) {
+                    Text(
+                        if (pendingUnlockPaperId != null) "Enter the mobile money number to pay for this paper with PesaJet."
+                        else "Enter the mobile money number to use for PesaJet payment."
+                    )
+                    OutlinedTextField(
+                        value = phoneInput,
+                        onValueChange = { raw ->
+                            phoneInput = raw.filter { c -> c.isDigit() || c == '+' }.take(15)
+                            phoneError = ""
+                        },
+                        label = { Text("Phone number") },
+                        placeholder = { Text("e.g. 0754 123 456") },
+                        keyboardOptions = KeyboardOptions(keyboardType = KeyboardType.Phone),
+                        isError = phoneError.isNotBlank(),
+                        singleLine = true,
+                        modifier = Modifier.fillMaxWidth()
+                    )
+                    if (phoneError.isNotBlank()) {
+                        Text(phoneError, color = MaterialTheme.colorScheme.error, style = MaterialTheme.typography.bodySmall)
+                    }
+                }
+            },
+            confirmButton = {
+                TextButton(
+                    onClick = {
+                        val phone = phoneInput.trim()
+                        when {
+                            phone.isBlank() -> phoneError = "Enter your mobile money number first."
+                            phone.filter { it.isDigit() }.length !in 9..15 ->
+                                phoneError = "Enter a valid mobile money number (9 to 15 digits)."
+                            else -> {
+                                phoneDialogOpen = false
+                                phoneError = ""
+                                paymentMessage = ""
+                                startPaymentFor(pendingUnlockPaperId, pendingUnlockLabel, phone)
+                            }
+                        }
+                    },
+                    enabled = !paymentBusy
+                ) { Text("Continue") }
+            },
+            dismissButton = {
+                TextButton(onClick = { if (!paymentBusy) phoneDialogOpen = false }, enabled = !paymentBusy) { Text(tr("Cancel")) }
+            }
+        )
+    }
     if (verifyDialogOpen) {
         AlertDialog(
             onDismissRequest = { verifyDialogOpen = false },
@@ -946,90 +1022,15 @@ fun PapersScreen(api: Api, onBack: () -> Unit) {
             })
         }
     ) { padding ->
-        LazyColumn(
-            modifier = Modifier.padding(padding).fillMaxSize(),
-            contentPadding = PaddingValues(horizontal = 16.dp, vertical = 8.dp),
-            verticalArrangement = Arrangement.spacedBy(10.dp)
-        ) {
-            item(key = "papers-tabs") {
+        Column(Modifier.padding(padding).fillMaxSize()) {
+            Column(
+                Modifier.fillMaxWidth().padding(horizontal = 16.dp, vertical = 8.dp),
+                verticalArrangement = Arrangement.spacedBy(10.dp)
+            ) {
                 Row(Modifier.fillMaxWidth(), horizontalArrangement = Arrangement.spacedBy(8.dp)) {
                     FilterChip(selected = tab == "papers", onClick = { tab = "papers"; papers = emptyList() }, label = { Text("Papers") })
                     FilterChip(selected = tab == "guides", onClick = { tab = "guides"; papers = emptyList() }, label = { Text("Guides") })
                 }
-            }
-
-            if (tab == "papers" && !pageAccessActive) {
-                item(key = "papers-access") {
-                    Column(
-                        Modifier.fillMaxWidth()
-                            .clip(RoundedCornerShape(16.dp))
-                            .background(MaterialTheme.colorScheme.secondaryContainer)
-                            .padding(14.dp),
-                        verticalArrangement = Arrangement.spacedBy(8.dp)
-                    ) {
-                        Row(verticalAlignment = Alignment.CenterVertically) {
-                            Icon(Icons.Default.Lock, null, tint = MaterialTheme.colorScheme.onSecondaryContainer)
-                            Spacer(Modifier.width(8.dp))
-                            Column(Modifier.weight(1f)) {
-                                Text("Unlock all papers", fontWeight = FontWeight.Bold, color = MaterialTheme.colorScheme.onSecondaryContainer)
-                                Text(
-                                    if (pageAccessPriceHint != null) "Get full past papers access (UGX $pageAccessPriceHint)."
-                                    else "Get full past papers access with one payment.",
-                                    style = MaterialTheme.typography.bodySmall,
-                                    color = MaterialTheme.colorScheme.onSecondaryContainer
-                                )
-                            }
-                        }
-                        if (uid.isBlank()) {
-                            Text("Sign in to unlock paid papers.", style = MaterialTheme.typography.bodySmall, color = MaterialTheme.colorScheme.onSecondaryContainer)
-                        } else {
-                            Row(horizontalArrangement = Arrangement.spacedBy(8.dp), verticalAlignment = Alignment.CenterVertically) {
-                                Button(
-                                    onClick = { startPaymentFor(null, "Unlock all papers") },
-                                    enabled = !paymentBusy
-                                ) {
-                                    Text(if (paymentBusy && pendingPaymentLabel.contains("all papers", true)) "Please wait..." else "Unlock all papers with PesaJet")
-                                }
-                                if (pendingReference.isNotBlank()) {
-                                    OutlinedButton(onClick = { verifyDialogOpen = true }, enabled = !paymentBusy) { Text("Verify") }
-                                }
-                            }
-                        }
-                        if (accessLoading) {
-                            Text("Checking access...", style = MaterialTheme.typography.labelSmall, color = MaterialTheme.colorScheme.onSecondaryContainer)
-                        }
-                        if (accessError.isNotBlank()) {
-                            Text(accessError, style = MaterialTheme.typography.bodySmall, color = MaterialTheme.colorScheme.error)
-                        }
-                    }
-                }
-            } else if (tab == "papers" && pageAccessActive) {
-                item(key = "papers-access-active") {
-                    Row(
-                        Modifier.fillMaxWidth()
-                            .clip(RoundedCornerShape(12.dp))
-                            .background(MaterialTheme.colorScheme.primaryContainer)
-                            .padding(horizontal = 12.dp, vertical = 10.dp),
-                        verticalAlignment = Alignment.CenterVertically
-                    ) {
-                        Icon(Icons.Default.LockOpen, null, tint = MaterialTheme.colorScheme.onPrimaryContainer)
-                        Spacer(Modifier.width(8.dp))
-                        Text("All papers unlocked", style = MaterialTheme.typography.bodySmall, color = MaterialTheme.colorScheme.onPrimaryContainer)
-                    }
-                }
-            }
-
-            if (paymentMessage.isNotBlank() && !verifyDialogOpen) {
-                item(key = "papers-payment-message") {
-                    Text(
-                        paymentMessage,
-                        style = MaterialTheme.typography.bodySmall,
-                        color = MaterialTheme.colorScheme.onSurfaceVariant
-                    )
-                }
-            }
-
-            item(key = "papers-search") {
                 Box(Modifier.fillMaxWidth().background(MaterialTheme.colorScheme.background)) {
                     OutlinedTextField(
                         value = search,
@@ -1040,10 +1041,7 @@ fun PapersScreen(api: Api, onBack: () -> Unit) {
                         modifier = Modifier.fillMaxWidth()
                     )
                 }
-            }
-
-            if (tab == "papers") {
-                item(key = "papers-categories") {
+                if (tab == "papers") {
                     Row(Modifier.fillMaxWidth(), horizontalArrangement = Arrangement.spacedBy(8.dp)) {
                         listOf("all" to "All", "uce" to "UCE", "uace" to "UACE", "mock" to "Mock").forEach { (v, l) ->
                             FilterChip(selected = cat == v, onClick = { cat = v }, label = { Text(l) })
@@ -1051,6 +1049,81 @@ fun PapersScreen(api: Api, onBack: () -> Unit) {
                     }
                 }
             }
+            LazyColumn(
+                modifier = Modifier.weight(1f).fillMaxWidth(),
+                contentPadding = PaddingValues(horizontal = 16.dp, vertical = 8.dp),
+                verticalArrangement = Arrangement.spacedBy(10.dp)
+            ) {
+                if (tab == "papers" && !pageAccessActive) {
+                    item(key = "papers-access") {
+                        Column(
+                            Modifier.fillMaxWidth()
+                                .clip(RoundedCornerShape(16.dp))
+                                .background(MaterialTheme.colorScheme.secondaryContainer)
+                                .padding(14.dp),
+                            verticalArrangement = Arrangement.spacedBy(8.dp)
+                        ) {
+                            Row(verticalAlignment = Alignment.CenterVertically) {
+                                Icon(Icons.Default.Lock, null, tint = MaterialTheme.colorScheme.onSecondaryContainer)
+                                Spacer(Modifier.width(8.dp))
+                                Column(Modifier.weight(1f)) {
+                                    Text("Unlock all papers", fontWeight = FontWeight.Bold, color = MaterialTheme.colorScheme.onSecondaryContainer)
+                                    Text(
+                                        if (pageAccessPriceHint != null) "Get full past papers access (UGX $pageAccessPriceHint)."
+                                        else "Get full past papers access with one payment.",
+                                        style = MaterialTheme.typography.bodySmall,
+                                        color = MaterialTheme.colorScheme.onSecondaryContainer
+                                    )
+                                }
+                            }
+                            if (uid.isBlank()) {
+                                Text("Sign in to unlock paid papers.", style = MaterialTheme.typography.bodySmall, color = MaterialTheme.colorScheme.onSecondaryContainer)
+                            } else {
+                                Row(horizontalArrangement = Arrangement.spacedBy(8.dp), verticalAlignment = Alignment.CenterVertically) {
+                                    Button(
+                                        onClick = { startPaymentFor(null, "Unlock all papers") },
+                                        enabled = !paymentBusy
+                                    ) {
+                                        Text(if (paymentBusy && pendingPaymentLabel.contains("all papers", true)) "Please wait..." else "Unlock all papers with PesaJet")
+                                    }
+                                    if (pendingReference.isNotBlank()) {
+                                        OutlinedButton(onClick = { verifyDialogOpen = true }, enabled = !paymentBusy) { Text("Verify") }
+                                    }
+                                }
+                            }
+                            if (accessLoading) {
+                                Text("Checking access...", style = MaterialTheme.typography.labelSmall, color = MaterialTheme.colorScheme.onSecondaryContainer)
+                            }
+                            if (accessError.isNotBlank()) {
+                                Text(accessError, style = MaterialTheme.typography.bodySmall, color = MaterialTheme.colorScheme.error)
+                            }
+                        }
+                    }
+                } else if (tab == "papers" && pageAccessActive) {
+                    item(key = "papers-access-active") {
+                        Row(
+                            Modifier.fillMaxWidth()
+                                .clip(RoundedCornerShape(12.dp))
+                                .background(MaterialTheme.colorScheme.primaryContainer)
+                                .padding(horizontal = 12.dp, vertical = 10.dp),
+                            verticalAlignment = Alignment.CenterVertically
+                        ) {
+                            Icon(Icons.Default.LockOpen, null, tint = MaterialTheme.colorScheme.onPrimaryContainer)
+                            Spacer(Modifier.width(8.dp))
+                            Text("All papers unlocked", style = MaterialTheme.typography.bodySmall, color = MaterialTheme.colorScheme.onPrimaryContainer)
+                        }
+                    }
+                }
+
+                if (paymentMessage.isNotBlank() && !verifyDialogOpen) {
+                    item(key = "papers-payment-message") {
+                        Text(
+                            paymentMessage,
+                            style = MaterialTheme.typography.bodySmall,
+                            color = MaterialTheme.colorScheme.onSurfaceVariant
+                        )
+                    }
+                }
 
             val q = search.trim().lowercase()
             val shown = papers.indices.filter { i ->
@@ -1173,6 +1246,7 @@ fun PapersScreen(api: Api, onBack: () -> Unit) {
                     }
                 }
             }
+        }
         }
     }
 }
@@ -1935,6 +2009,9 @@ fun VideoLessonsScreen(api: Api, onBack: () -> Unit) {
         }
     }
 }
+
+
+
 
 
 

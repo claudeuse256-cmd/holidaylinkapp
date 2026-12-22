@@ -1,5 +1,6 @@
 package org.holidaylink.app.ui
 
+import androidx.compose.runtime.mutableIntStateOf
 import androidx.compose.runtime.mutableStateMapOf
 
 /**
@@ -8,4 +9,7 @@ import androidx.compose.runtime.mutableStateMapOf
  */
 object UnreadCounts {
     val byPeer = mutableStateMapOf<String, Int>()
+
+    /** Unread across every chat, shown as a badge on the Chats tab. */
+    val total = mutableIntStateOf(0)
 }

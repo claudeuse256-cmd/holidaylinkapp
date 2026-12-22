@@ -4,6 +4,7 @@ import android.content.Context
 import android.media.AudioAttributes
 import android.media.AudioManager
 import android.media.MediaPlayer
+import android.media.ToneGenerator
 import org.holidaylink.app.R
 import org.holidaylink.app.data.AppSettings
 
@@ -17,6 +18,27 @@ object ChatSounds {
     fun playSend(context: Context) = play(context, R.raw.send)
 
     fun playReceive(context: Context) = play(context, R.raw.in_app_sound)
+
+    /** Short double blip when the mic button is pressed and recording starts. */
+    fun playRecordStart(context: Context) = tone(context, ToneGenerator.TONE_PROP_BEEP2, 110)
+
+    /** Single blip when a held recording is cancelled or was too short to send. */
+    fun playRecordStop(context: Context) = tone(context, ToneGenerator.TONE_PROP_BEEP, 80)
+
+    /** Ack blip when sliding up locks a recording hands-free. */
+    fun playRecordLock(context: Context) = tone(context, ToneGenerator.TONE_PROP_ACK, 120)
+
+    private fun tone(context: Context, type: Int, durationMs: Int) {
+        if (!enabled(context)) return
+        Thread {
+            runCatching {
+                val gen = ToneGenerator(AudioManager.STREAM_MUSIC, 70)
+                gen.startTone(type, durationMs)
+                Thread.sleep((durationMs + 60).toLong())
+                gen.release()
+            }
+        }.start()
+    }
 
     private fun enabled(context: Context): Boolean = runCatching {
         val am = context.getSystemService(Context.AUDIO_SERVICE) as AudioManager

@@ -121,7 +121,7 @@ export function mountPapers(app, { db, guard }) {
     try {
       const uid = String(req.body?.uid || '').trim();
       const paperId = String(req.body?.paperId || '').trim();
-      const phone = String(req.body?.phone || '').trim();
+      const phone = String(req.body?.phone || '').trim().replace(/[^\d+]/g, '');
       if (!uid || !/^[\w-]+$/.test(uid)) return res.status(400).json({ error: 'INVALID', message: 'uid is required.' });
       if (paperId && !/^[\w-]+$/.test(paperId)) return res.status(400).json({ error: 'INVALID' });
 
@@ -137,6 +137,10 @@ export function mountPapers(app, { db, guard }) {
         label = 'HolidayLink papers page access';
       }
       if (!amount) return res.status(400).json({ error: 'FREE', message: 'This content is free.' });
+      // PesaJet requires phoneNumber as a string and rejects unknown fields such as
+      // external_reference, callback_url and return_url (see its 400 validation response).
+      if (!phone) return res.status(400).json({ error: 'PHONE_REQUIRED', message: 'Enter the mobile money phone number.' });
+      if (!/^\+?\d{9,15}$/.test(phone)) return res.status(400).json({ error: 'INVALID_PHONE', message: 'Enter a valid mobile money phone number.' });
       if (!key()) return res.status(503).json({ error: 'PAYMENTS_NOT_CONFIGURED', message: 'PesaJet is not configured on the server.' });
 
       const reference = `HL-${Date.now()}-${crypto.randomUUID().slice(0, 8)}`;
@@ -144,13 +148,10 @@ export function mountPapers(app, { db, guard }) {
         amount,
         currency: (await getPricing()).currency,
         reference,
-        external_reference: reference,
-        callback_url: `${process.env.APP_PUBLIC_URL || 'https://holidaylink-server.onrender.com'}/papers/payment/webhook`,
-        return_url: `${process.env.SITE_PUBLIC_URL || 'https://holidaylink.org'}/papers.html?uid=${encodeURIComponent(uid)}&ref=${encodeURIComponent(reference)}${paperId ? `&paper=${encodeURIComponent(paperId)}` : ''}`,
+        phoneNumber: phone,
         description: label,
         metadata: { uid, paperId: paperId || null, type: paperId ? 'paper' : 'page_access' }
       };
-      if (phone) payload.phone = phone;
       if (merchant()) payload.merchant_id = merchant();
 
       const path = String(process.env.PESAJET_CREATE_PAYMENT_PATH || '/payments');
@@ -160,7 +161,8 @@ export function mountPapers(app, { db, guard }) {
       try { data = JSON.parse(text); } catch { data = { raw: text }; }
       if (!r.ok) {
         console.error('[pesajet] create failed', r.status, text.slice(0, 300));
-        return res.status(502).json({ error: 'PAYMENT_PROVIDER_ERROR', message: 'Could not start payment. Try again.' });
+        const providerMsg = Array.isArray(data?.message) ? data.message.join('. ') : String(data?.message || '');
+        return res.status(502).json({ error: 'PAYMENT_PROVIDER_ERROR', message: providerMsg || 'Could not start payment. Try again.' });
       }
       const finalRef = extractReference(data) || reference;
       await purchases().doc(finalRef).set({
