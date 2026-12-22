@@ -10,7 +10,7 @@
 // bcrypt-hashed password.
 
 const bcrypt = require('bcryptjs');
-const { getAdmin, signSession, defaultPermissions, json } = require('./_lib/admin-core.cjs');
+const { getAdmin, signSession, startSession, defaultPermissions, json } = require('./_lib/admin-core.cjs');
 
 exports.handler = async (event) => {
   if (event.httpMethod !== 'POST') return json(405, { error: 'Method not allowed' });
@@ -32,7 +32,7 @@ exports.handler = async (event) => {
     if (username === ownerUsername && (ownerHash || ownerPlain)) {
       const ok = ownerPlain ? password === ownerPlain : await bcrypt.compare(password, ownerHash);
       if (ok) {
-        const token = signSession({ sub: 'owner', username: ownerUsername, role: 'owner', permissions: defaultPermissions(true) });
+        const token = signSession({ sub: 'owner', username: ownerUsername, role: 'owner', permissions: defaultPermissions(true), sid: startSession(ownerUsername) });
         return json(200, { token, session: { username: ownerUsername, role: 'owner', permissions: defaultPermissions(true) } });
       }
       // Wrong password for the owner username — fall through to generic
@@ -54,7 +54,7 @@ exports.handler = async (event) => {
     if (!ok) return json(401, { error: 'Invalid credentials' });
 
     const permissions = data.permissions || defaultPermissions(false);
-    const token = signSession({ sub: docSnap.id, username: data.username, role: 'admin', permissions });
+    const token = signSession({ sub: docSnap.id, username: data.username, role: 'admin', permissions, sid: startSession(String(data.username)) });
 
     // Best-effort last-login stamp; never block login on this.
     docSnap.ref.set({ lastLoginAt: new Date().toISOString() }, { merge: true }).catch(() => {});

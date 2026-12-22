@@ -50,7 +50,7 @@ export function mountAdmin(app, { admin, db, pushToUser, normalizePhone }) {
     const user = str(req.body.username, 80), ok = passOk(String(req.body.password || '').slice(0, 200));
     if (!secret() || ok === null) return res.status(503).json({ error: 'NOT_CONFIGURED', message: 'Admin login is not configured on the server.' });
     if (!ok || !crypto.timingSafeEqual(sha(user), sha(env.OWNER_ADMIN_USERNAME || 'admin'))) return res.status(401).json({ error: 'BAD_LOGIN', message: 'Wrong username or password.' });
-    res.json({ token: sign({ sub: user, role: 'owner' }) });
+    res.json({ token: sign({ sub: user, username: user, role: 'owner', sid: core.startSession(user) }) });
   }));
   app.get('/admin/schema', guard, (_q, res) => res.json({ res: Object.fromEntries(Object.entries(RES).map(([k, v]) => [k, { label: v.label, g: v.g, cols: v.cols, t: v.t, del: v.del }])) }));
 
@@ -69,7 +69,7 @@ export function mountAdmin(app, { admin, db, pushToUser, normalizePhone }) {
   }
   let verCache = { at: 0, data: null };
   async function versions() {
-    if (verCache.data && Date.now() - verCache.at < 600e3) return verCache.data;
+    if (verCache.data && Date.now() - verCache.at < 12 * 3600e3) return verCache.data;
     const s = await users().where('lastSeen', '>=', ts(Date.now() - 30 * 864e5)).select('appVersion', 'deviceModel', 'androidSdk').limit(5000).get();
     const top = (k) => { const m = {}; s.docs.forEach((d) => { const v = d.get(k), key = v == null || v === '' ? 'unknown' : String(v); m[key] = (m[key] || 0) + 1; }); return Object.entries(m).sort((x, y) => y[1] - x[1]).slice(0, 8).map(([name, count]) => ({ name, count })); };
     verCache = { at: Date.now(), data: { app: top('appVersion'), device: top('deviceModel'), android: top('androidSdk') } }; return verCache.data;

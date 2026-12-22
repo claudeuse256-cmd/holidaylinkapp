@@ -62,7 +62,19 @@ function getSecret() {
   return secret;
 }
 
-// payload: { sub: adminId, username, role: 'owner'|'admin', permissions: {...} }
+// Single-dashboard rule: only the newest sign-in for an admin stays valid (any other
+// dashboard gets 401 on its next request and closes), and a session that sends nothing
+// for ADMIN_IDLE_MS ends, matching the website closing itself after 3 minutes idle.
+const ADMIN_IDLE_MS = 3 * 60 * 1000;
+const activeSessions = new Map(); // admin key -> { sid, lastSeen }
+
+function startSession(key) {
+  const sid = crypto.randomBytes(16).toString('hex');
+  activeSessions.set(String(key), { sid, lastSeen: Date.now() });
+  return sid;
+}
+
+// payload: { sub: adminId, username, role: 'owner'|'admin', permissions: {...}, sid }
 function signSession(payload) {
   const full = { ...payload, iat: Date.now(), exp: Date.now() + SESSION_TTL_MS };
   const body = b64urlEncode(JSON.stringify(full));
@@ -85,6 +97,11 @@ function verifySession(token) {
     return null;
   }
   if (!payload.exp || Date.now() > payload.exp) return null;
+  const key = String(payload.username || payload.sub || '');
+  const active = activeSessions.get(key);
+  if (!active || !payload.sid || active.sid !== payload.sid) return null;
+  if (Date.now() - active.lastSeen > ADMIN_IDLE_MS) { activeSessions.delete(key); return null; }
+  active.lastSeen = Date.now();
   return payload;
 }
 
@@ -140,6 +157,7 @@ function sessionFromEvent(event) {
 module.exports = {
   getAdmin,
   signSession,
+  startSession,
   verifySession,
   sessionFromEvent,
   defaultPermissions,

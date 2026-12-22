@@ -2,7 +2,7 @@
 // The website forwards /api/<name> here, so the existing admin pages keep their login and permissions.
 import { createRequire } from 'node:module';
 const require = createRequire(import.meta.url);
-const NAMES = ['admin-login', 'admin-verify', 'admin-manage', 'admin-app', 'admin-quicklinks', 'admin-set-user-password', 'firebase-config'];
+const NAMES = ['admin-login', 'admin-verify', 'admin-ping', 'admin-manage', 'admin-app', 'admin-quicklinks', 'admin-set-user-password', 'firebase-config'];
 
 export function mountAdminApi(app) {
   const handlers = Object.fromEntries(NAMES.map((n) => [n, require(`./admin-api/${n}.cjs`).handler]));
