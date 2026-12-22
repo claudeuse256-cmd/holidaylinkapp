@@ -1,4 +1,4 @@
-package org.holidaylink.app.ui
+﻿package org.holidaylink.app.ui
 
 import org.holidaylink.app.net.ServerClock
 import androidx.compose.foundation.background
@@ -17,6 +17,7 @@ import androidx.compose.foundation.layout.size
 import androidx.compose.foundation.layout.width
 import androidx.compose.foundation.lazy.LazyColumn
 import androidx.compose.foundation.lazy.items
+import androidx.compose.foundation.lazy.stickyHeader
 import androidx.compose.foundation.rememberScrollState
 import androidx.compose.foundation.shape.RoundedCornerShape
 import androidx.compose.foundation.verticalScroll
@@ -76,6 +77,7 @@ import androidx.lifecycle.Lifecycle
 import androidx.lifecycle.LifecycleEventObserver
 import com.google.firebase.Timestamp
 import kotlinx.coroutines.delay
+import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.launch
 import kotlinx.coroutines.tasks.await
 import org.holidaylink.app.media.MediaPicker
@@ -96,11 +98,15 @@ import kotlinx.coroutines.withContext
 // ==================================================================== feed
 
 /** Documents of one library collection, already ordered newest-first. */
-private data class StudyDocs(val ids: List<String>, val rows: List<Map<String, Any?>>)
+internal data class StudyDocs(val ids: List<String>, val rows: List<Map<String, Any?>>)
 
-private val studyHttp = OkHttpClient()
+internal val studyHttp = OkHttpClient.Builder()
+    .connectTimeout(8, java.util.concurrent.TimeUnit.SECONDS)
+    .readTimeout(10, java.util.concurrent.TimeUnit.SECONDS)
+    .callTimeout(14, java.util.concurrent.TimeUnit.SECONDS)
+    .build()
 
-private fun JSONObject.toAnyMap(): Map<String, Any?> {
+internal fun JSONObject.toAnyMap(): Map<String, Any?> {
     val out = linkedMapOf<String, Any?>()
     val keys = keys()
     while (keys.hasNext()) {
@@ -122,7 +128,7 @@ private fun JSONObject.toAnyMap(): Map<String, Any?> {
     return out
 }
 
-private suspend fun loadPublicJsonArray(context: android.content.Context, path: String, arrayKey: String): StudyDocs =
+internal suspend fun loadPublicJsonArray(context: android.content.Context, path: String, arrayKey: String): StudyDocs =
     withContext(Dispatchers.IO) {
         val base = AppConfig.resolve(context).trimEnd('/')
         val req = Request.Builder().url(base + path).get().header("Accept", "application/json").build()
@@ -147,7 +153,7 @@ private suspend fun loadPublicJsonArray(context: android.content.Context, path: 
  * is what makes the feed and the paper library readable with no connection: Firestore keeps
  * the documents this phone has already seen on disk.
  */
-private suspend fun loadDocs(
+internal suspend fun loadDocs(
     collection: String,
     source: com.google.firebase.firestore.Source
 ): StudyDocs {
@@ -226,7 +232,7 @@ fun FeedScreen(api: Api, onBack: () -> Unit) {
                 }
             }
             when {
-                loading -> LoadingState(label = "Loading feed…")
+                loading -> LoadingState(label = "Loading feedâ€¦")
                 error.isNotBlank() && posts.isEmpty() -> ErrorState(error) { reload++ }
                 posts.isEmpty() -> EmptyState(icon = Icons.Default.Newspaper, title = "No posts yet", subtitle = "New announcements land here.")
                 else -> LazyColumn(Modifier.fillMaxSize(), contentPadding = PaddingValues(16.dp), verticalArrangement = Arrangement.spacedBy(12.dp)) {
@@ -251,10 +257,10 @@ fun FeedScreen(api: Api, onBack: () -> Unit) {
                             comments = ((data["comments"] as? List<*>).orEmpty().mapNotNull { c ->
                                 (c as? Map<*, *>)?.let { m ->
                                     mapOf(
-                                        "name" to String(m["name"] ?: ""),
-                                        "userId" to String(m["userId"] ?: ""),
-                                        "text" to String(m["text"] ?: ""),
-                                        "timestamp" to String(m["timestamp"] ?: "")
+                                        "name" to (m["name"] ?: "").toString(),
+                                        "userId" to (m["userId"] ?: "").toString(),
+                                        "text" to (m["text"] ?: "").toString(),
+                                        "timestamp" to (m["timestamp"] ?: "").toString()
                                     )
                                 }
                             }),
@@ -375,7 +381,7 @@ private fun FeedCard(
             Row(verticalAlignment = Alignment.CenterVertically) {
                 OutlinedTextField(
                     value = draft, onValueChange = { draft = it.take(500) },
-                    placeholder = { Text("Comment…") }, singleLine = true,
+                    placeholder = { Text("Commentâ€¦") }, singleLine = true,
                     modifier = Modifier.weight(1f)
                 )
                 Spacer(Modifier.width(8.dp))
@@ -441,7 +447,7 @@ fun QuizzesScreen(api: Api, onBack: () -> Unit) {
     ) { padding ->
         Column(Modifier.padding(padding).fillMaxSize()) {
             when {
-                loading -> LoadingState(label = "Loading quizzes…")
+                loading -> LoadingState(label = "Loading quizzesâ€¦")
                 error.isNotBlank() && quizzes.isEmpty() -> ErrorState(error)
                 quizzes.isEmpty() -> EmptyState(icon = Icons.Default.Quiz, title = "No quizzes yet", subtitle = "New quizzes appear here.")
                 else -> LazyColumn(Modifier.fillMaxSize(), contentPadding = PaddingValues(16.dp), verticalArrangement = Arrangement.spacedBy(12.dp)) {
@@ -501,7 +507,7 @@ fun QuizzesScreen(api: Api, onBack: () -> Unit) {
                         Text("This quiz needs an approved payment. Attach the receipt screenshot and your transaction ID.")
                         OutlinedTextField(value = txId, onValueChange = { txId = it.take(60) }, label = { Text("Transaction ID") }, singleLine = true, modifier = Modifier.fillMaxWidth())
                         OutlinedButton(onClick = { picker.launch("image/*") }, modifier = Modifier.fillMaxWidth()) {
-                            Text(if (shotUri == null) "Attach receipt screenshot" else "Screenshot attached ✓")
+                            Text(if (shotUri == null) "Attach receipt screenshot" else "Screenshot attached âœ“")
                         }
                     }
                 },
@@ -549,7 +555,7 @@ fun QuizzesScreen(api: Api, onBack: () -> Unit) {
                     runCatching { awardQuiz(ids[i], correct, total, prize, already) }
                         .onSuccess { rewarded ->
                             snackbar.showSnackbar(
-                                if (rewarded) "You scored $correct/$total — rewarded!"
+                                if (rewarded) "You scored $correct/$total â€” rewarded!"
                                 else "You scored $correct/$total."
                             )
                         }
@@ -623,9 +629,9 @@ private fun QuizCard(
             Text(
                 buildString {
                     append("$count questions")
-                    if (prize > 0) append(" • Prize UGX $prize")
-                    if (paid && fee > 0) append(" • Entry UGX $fee")
-                    if (played) append(" • Played")
+                    if (prize > 0) append(" â€¢ Prize UGX $prize")
+                    if (paid && fee > 0) append(" â€¢ Entry UGX $fee")
+                    if (played) append(" â€¢ Played")
                 },
                 style = MaterialTheme.typography.labelSmall,
                 color = MaterialTheme.colorScheme.primary
@@ -668,7 +674,7 @@ private fun QuizPlayDialog(
             Column {
                 LinearProgressIndicator(progress = { left.toFloat() / timeLimit }, modifier = Modifier.fillMaxWidth())
                 Spacer(Modifier.height(6.dp))
-                Text("Q${index + 1}/${questions.size} • ${left}s left", style = MaterialTheme.typography.labelSmall)
+                Text("Q${index + 1}/${questions.size} â€¢ ${left}s left", style = MaterialTheme.typography.labelSmall)
                 Spacer(Modifier.height(8.dp))
                 Text((q["question"] as? String).orEmpty(), style = MaterialTheme.typography.bodyLarge, fontWeight = FontWeight.Bold)
                 Spacer(Modifier.height(8.dp))
@@ -711,7 +717,7 @@ private fun QuizPlayDialog(
 // ==================================================================== papers
 
 /** Past papers + guides: website papers collection, opened in a viewer. */
-@OptIn(ExperimentalMaterial3Api::class)
+@OptIn(androidx.compose.foundation.ExperimentalFoundationApi::class, ExperimentalMaterial3Api::class)
 @Composable
 fun PapersScreen(api: Api, onBack: () -> Unit) {
     val context = LocalContext.current
@@ -836,7 +842,8 @@ fun PapersScreen(api: Api, onBack: () -> Unit) {
     LaunchedEffect(tab) {
         loading = papers.isEmpty()
         val collection = if (tab == "papers") "papers" else "guides"
-        val fresh = DeviceCache.load("study.$collection", { source -> loadDocs(collection, source) }) { data ->
+        val cacheKey = "study.$collection"
+        fun apply(data: StudyDocs) {
             if (data.rows.isNotEmpty() || papers.isEmpty()) {
                 ids = data.ids
                 papers = data.rows
@@ -844,19 +851,28 @@ fun PapersScreen(api: Api, onBack: () -> Unit) {
             error = ""
             loading = false
         }
-        if (fresh == null && papers.isEmpty()) {
-            // Fallback: public server list (works even when Firestore client rules block reads).
-            val remote = runCatching {
-                val docs = loadPublicJsonArray(context, "/papers/public", if (tab == "papers") "papers" else "guides")
-                docs
-            }.getOrNull()
-            if (remote != null && remote.rows.isNotEmpty()) {
-                ids = remote.ids
-                papers = remote.rows
-                error = ""
-            } else {
-                error = "Couldn't load. Check your internet."
-            }
+
+        // Paint the last-known list immediately, then prefer the shared server API.
+        DeviceCache.memory<StudyDocs>(cacheKey)?.let(::apply)
+        runCatching { loadDocs(collection, com.google.firebase.firestore.Source.CACHE) }
+            .getOrNull()?.let(::apply)
+
+        val remote = runCatching {
+            loadPublicJsonArray(context, "/papers/public", if (tab == "papers") "papers" else "guides")
+        }.getOrNull()
+        if (remote != null && remote.rows.isNotEmpty()) {
+            DeviceCache.put(cacheKey, remote)
+            apply(remote)
+            return@LaunchedEffect
+        }
+
+        // Last resort: fresh Firestore, which still works when client rules allow it.
+        val fresh = runCatching { loadDocs(collection, com.google.firebase.firestore.Source.DEFAULT) }.getOrNull()
+        if (fresh != null) {
+            DeviceCache.put(cacheKey, fresh)
+            apply(fresh)
+        } else if (papers.isEmpty()) {
+            error = "Couldn't load. Check your internet."
         }
         loading = false
     }
@@ -931,111 +947,147 @@ fun PapersScreen(api: Api, onBack: () -> Unit) {
             })
         }
     ) { padding ->
-        Column(Modifier.padding(padding).fillMaxSize()) {
-            Row(Modifier.fillMaxWidth().padding(horizontal = 16.dp, vertical = 6.dp), horizontalArrangement = Arrangement.spacedBy(8.dp)) {
-                FilterChip(selected = tab == "papers", onClick = { tab = "papers"; papers = emptyList() }, label = { Text("Papers") })
-                FilterChip(selected = tab == "guides", onClick = { tab = "guides"; papers = emptyList() }, label = { Text("Guides") })
+        LazyColumn(
+            modifier = Modifier.padding(padding).fillMaxSize(),
+            contentPadding = PaddingValues(horizontal = 16.dp, vertical = 8.dp),
+            verticalArrangement = Arrangement.spacedBy(10.dp)
+        ) {
+            item(key = "papers-tabs") {
+                Row(Modifier.fillMaxWidth(), horizontalArrangement = Arrangement.spacedBy(8.dp)) {
+                    FilterChip(selected = tab == "papers", onClick = { tab = "papers"; papers = emptyList() }, label = { Text("Papers") })
+                    FilterChip(selected = tab == "guides", onClick = { tab = "guides"; papers = emptyList() }, label = { Text("Guides") })
+                }
             }
 
             if (tab == "papers" && !pageAccessActive) {
-                Column(
-                    Modifier.fillMaxWidth().padding(horizontal = 16.dp, vertical = 4.dp)
-                        .clip(RoundedCornerShape(16.dp))
-                        .background(MaterialTheme.colorScheme.secondaryContainer)
-                        .padding(14.dp),
-                    verticalArrangement = Arrangement.spacedBy(8.dp)
-                ) {
-                    Row(verticalAlignment = Alignment.CenterVertically) {
-                        Icon(Icons.Default.Lock, null, tint = MaterialTheme.colorScheme.onSecondaryContainer)
-                        Spacer(Modifier.width(8.dp))
-                        Column(Modifier.weight(1f)) {
-                            Text("Unlock all papers", fontWeight = FontWeight.Bold, color = MaterialTheme.colorScheme.onSecondaryContainer)
-                            Text(
-                                if (pageAccessPriceHint != null) "Get full past papers access (UGX $pageAccessPriceHint)."
-                                else "Get full past papers access with one payment.",
-                                style = MaterialTheme.typography.bodySmall,
-                                color = MaterialTheme.colorScheme.onSecondaryContainer
-                            )
-                        }
-                    }
-                    if (uid.isBlank()) {
-                        Text("Sign in to unlock paid papers.", style = MaterialTheme.typography.bodySmall, color = MaterialTheme.colorScheme.onSecondaryContainer)
-                    } else {
-                        Row(horizontalArrangement = Arrangement.spacedBy(8.dp), verticalAlignment = Alignment.CenterVertically) {
-                            Button(
-                                onClick = { startPaymentFor(null, "Unlock all papers") },
-                                enabled = !paymentBusy
-                            ) {
-                                Text(if (paymentBusy && pendingPaymentLabel.contains("all papers", true)) "Please wait..." else "Unlock all papers with PesaJet")
-                            }
-                            if (pendingReference.isNotBlank()) {
-                                OutlinedButton(onClick = { verifyDialogOpen = true }, enabled = !paymentBusy) { Text("Verify") }
+                item(key = "papers-access") {
+                    Column(
+                        Modifier.fillMaxWidth()
+                            .clip(RoundedCornerShape(16.dp))
+                            .background(MaterialTheme.colorScheme.secondaryContainer)
+                            .padding(14.dp),
+                        verticalArrangement = Arrangement.spacedBy(8.dp)
+                    ) {
+                        Row(verticalAlignment = Alignment.CenterVertically) {
+                            Icon(Icons.Default.Lock, null, tint = MaterialTheme.colorScheme.onSecondaryContainer)
+                            Spacer(Modifier.width(8.dp))
+                            Column(Modifier.weight(1f)) {
+                                Text("Unlock all papers", fontWeight = FontWeight.Bold, color = MaterialTheme.colorScheme.onSecondaryContainer)
+                                Text(
+                                    if (pageAccessPriceHint != null) "Get full past papers access (UGX $pageAccessPriceHint)."
+                                    else "Get full past papers access with one payment.",
+                                    style = MaterialTheme.typography.bodySmall,
+                                    color = MaterialTheme.colorScheme.onSecondaryContainer
+                                )
                             }
                         }
-                    }
-                    if (accessLoading) {
-                        Text("Checking access...", style = MaterialTheme.typography.labelSmall, color = MaterialTheme.colorScheme.onSecondaryContainer)
-                    }
-                    if (accessError.isNotBlank()) {
-                        Text(accessError, style = MaterialTheme.typography.bodySmall, color = MaterialTheme.colorScheme.error)
+                        if (uid.isBlank()) {
+                            Text("Sign in to unlock paid papers.", style = MaterialTheme.typography.bodySmall, color = MaterialTheme.colorScheme.onSecondaryContainer)
+                        } else {
+                            Row(horizontalArrangement = Arrangement.spacedBy(8.dp), verticalAlignment = Alignment.CenterVertically) {
+                                Button(
+                                    onClick = { startPaymentFor(null, "Unlock all papers") },
+                                    enabled = !paymentBusy
+                                ) {
+                                    Text(if (paymentBusy && pendingPaymentLabel.contains("all papers", true)) "Please wait..." else "Unlock all papers with PesaJet")
+                                }
+                                if (pendingReference.isNotBlank()) {
+                                    OutlinedButton(onClick = { verifyDialogOpen = true }, enabled = !paymentBusy) { Text("Verify") }
+                                }
+                            }
+                        }
+                        if (accessLoading) {
+                            Text("Checking access...", style = MaterialTheme.typography.labelSmall, color = MaterialTheme.colorScheme.onSecondaryContainer)
+                        }
+                        if (accessError.isNotBlank()) {
+                            Text(accessError, style = MaterialTheme.typography.bodySmall, color = MaterialTheme.colorScheme.error)
+                        }
                     }
                 }
             } else if (tab == "papers" && pageAccessActive) {
-                Row(
-                    Modifier.fillMaxWidth().padding(horizontal = 16.dp, vertical = 4.dp)
-                        .clip(RoundedCornerShape(12.dp))
-                        .background(MaterialTheme.colorScheme.primaryContainer)
-                        .padding(horizontal = 12.dp, vertical = 10.dp),
-                    verticalAlignment = Alignment.CenterVertically
-                ) {
-                    Icon(Icons.Default.LockOpen, null, tint = MaterialTheme.colorScheme.onPrimaryContainer)
-                    Spacer(Modifier.width(8.dp))
-                    Text("All papers unlocked", style = MaterialTheme.typography.bodySmall, color = MaterialTheme.colorScheme.onPrimaryContainer)
+                item(key = "papers-access-active") {
+                    Row(
+                        Modifier.fillMaxWidth()
+                            .clip(RoundedCornerShape(12.dp))
+                            .background(MaterialTheme.colorScheme.primaryContainer)
+                            .padding(horizontal = 12.dp, vertical = 10.dp),
+                        verticalAlignment = Alignment.CenterVertically
+                    ) {
+                        Icon(Icons.Default.LockOpen, null, tint = MaterialTheme.colorScheme.onPrimaryContainer)
+                        Spacer(Modifier.width(8.dp))
+                        Text("All papers unlocked", style = MaterialTheme.typography.bodySmall, color = MaterialTheme.colorScheme.onPrimaryContainer)
+                    }
                 }
             }
 
             if (paymentMessage.isNotBlank() && !verifyDialogOpen) {
-                Text(
-                    paymentMessage,
-                    modifier = Modifier.padding(horizontal = 16.dp, vertical = 4.dp),
-                    style = MaterialTheme.typography.bodySmall,
-                    color = MaterialTheme.colorScheme.onSurfaceVariant
-                )
+                item(key = "papers-payment-message") {
+                    Text(
+                        paymentMessage,
+                        style = MaterialTheme.typography.bodySmall,
+                        color = MaterialTheme.colorScheme.onSurfaceVariant
+                    )
+                }
             }
 
-            OutlinedTextField(
-                value = search,
-                onValueChange = { search = it },
-                singleLine = true,
-                leadingIcon = { Icon(Icons.Default.Search, contentDescription = "Search") },
-                placeholder = { Text(if (tab == "papers") "Search past papers" else "Search guides") },
-                modifier = Modifier.fillMaxWidth().padding(horizontal = 16.dp, vertical = 4.dp)
-            )
+            stickyHeader(key = "papers-search") {
+                Box(Modifier.fillMaxWidth().background(MaterialTheme.colorScheme.background)) {
+                    OutlinedTextField(
+                        value = search,
+                        onValueChange = { search = it },
+                        singleLine = true,
+                        leadingIcon = { Icon(Icons.Default.Search, contentDescription = "Search") },
+                        placeholder = { Text(if (tab == "papers") "Search past papers" else "Search guides") },
+                        modifier = Modifier.fillMaxWidth()
+                    )
+                }
+            }
+
             if (tab == "papers") {
-                Row(Modifier.fillMaxWidth().padding(horizontal = 16.dp), horizontalArrangement = Arrangement.spacedBy(8.dp)) {
-                    listOf("all" to "All", "uce" to "UCE", "uace" to "UACE", "mock" to "Mock").forEach { (v, l) ->
-                        FilterChip(selected = cat == v, onClick = { cat = v }, label = { Text(l) })
+                item(key = "papers-categories") {
+                    Row(Modifier.fillMaxWidth(), horizontalArrangement = Arrangement.spacedBy(8.dp)) {
+                        listOf("all" to "All", "uce" to "UCE", "uace" to "UACE", "mock" to "Mock").forEach { (v, l) ->
+                            FilterChip(selected = cat == v, onClick = { cat = v }, label = { Text(l) })
+                        }
                     }
                 }
             }
+
+            val q = search.trim().lowercase()
+            val shown = papers.indices.filter { i ->
+                val p = papers[i]
+                val catOk = tab != "papers" || cat == "all" ||
+                    ((p["category"] as? String)?.lowercase() == cat)
+                val searchOk = q.isBlank() || listOfNotNull(
+                    p["title"] as? String, p["subject"] as? String,
+                    p["class"] as? String, p["board"] as? String,
+                    p["category"] as? String, (p["year"] as? Number)?.toString(),
+                    (p["year"] as? String)
+                ).any { it.lowercase().contains(q) }
+                catOk && searchOk
+            }
+
             when {
-                loading -> LoadingState(label = "Loading…")
-                error.isNotBlank() && papers.isEmpty() -> ErrorState(error)
-                papers.isEmpty() -> EmptyState(icon = Icons.Default.Description, title = "Nothing here yet", subtitle = "New uploads appear here.")
-                else -> LazyColumn(Modifier.fillMaxSize(), contentPadding = PaddingValues(16.dp), verticalArrangement = Arrangement.spacedBy(10.dp)) {
-                    val q = search.trim().lowercase()
-                    val shown = papers.indices.filter { i ->
-                        val p = papers[i]
-                        val catOk = tab != "papers" || cat == "all" ||
-                            ((p["category"] as? String)?.lowercase() == cat)
-                        val searchOk = q.isBlank() || listOfNotNull(
-                            p["title"] as? String, p["subject"] as? String,
-                            p["class"] as? String, p["board"] as? String,
-                            p["category"] as? String, (p["year"] as? Number)?.toString()
-                        ).any { it.lowercase().contains(q) }
-                        catOk && searchOk
+                loading -> item(key = "papers-loading") {
+                    LoadingState(Modifier.height(320.dp), label = "Loading…")
+                }
+                error.isNotBlank() && papers.isEmpty() -> item(key = "papers-error") {
+                    ErrorState(error, Modifier.height(320.dp))
+                }
+                papers.isEmpty() -> item(key = "papers-empty") {
+                    EmptyState(
+                        icon = Icons.Default.Description,
+                        title = "Nothing here yet",
+                        subtitle = "New uploads appear here.",
+                        modifier = Modifier.height(320.dp)
+                    )
+                }
+                else -> {
+                    if (shown.isEmpty()) {
+                        item(key = "papers-no-match") {
+                            Text("Nothing in this category yet.", color = MaterialTheme.colorScheme.onSurfaceVariant)
+                        }
                     }
-                    if (shown.isEmpty()) item { Text("Nothing in this category yet.", color = MaterialTheme.colorScheme.onSurfaceVariant) }
                     items(shown, key = { ids[it] }) { i ->
                         val p = papers[i]
                         val paperId = ids[i]
@@ -1267,7 +1319,7 @@ fun EventsScreen(api: Api, onBack: () -> Unit) {
                 }
             }
             when {
-                loading -> LoadingState(label = "Loading events…")
+                loading -> LoadingState(label = "Loading eventsâ€¦")
                 error.isNotBlank() && events.isEmpty() -> ErrorState(error) { reload++ }
                 events.isEmpty() -> EmptyState(icon = Icons.Default.Event, title = "No events", subtitle = "Create the first one above.")
                 else -> LazyColumn(Modifier.fillMaxSize(), contentPadding = PaddingValues(16.dp), verticalArrangement = Arrangement.spacedBy(12.dp)) {
@@ -1298,9 +1350,9 @@ fun EventsScreen(api: Api, onBack: () -> Unit) {
                                     e["time"] as? String,
                                     e["location"] as? String,
                                     e["category"] as? String
-                                ).joinToString(" • ") +
-                                    " • ${parts.size} going" +
-                                    if (paid && price > 0) " • UGX $price" else " • Free",
+                                ).joinToString(" â€¢ ") +
+                                    " â€¢ ${parts.size} going" +
+                                    if (paid && price > 0) " â€¢ UGX $price" else " â€¢ Free",
                                 style = MaterialTheme.typography.labelSmall,
                                 color = MaterialTheme.colorScheme.onSurfaceVariant
                             )
@@ -1332,7 +1384,7 @@ fun EventsScreen(api: Api, onBack: () -> Unit) {
                                     }
                                 },
                                 modifier = Modifier.fillMaxWidth()
-                            ) { Text(if (joined) "Joined" else if (paid && price > 0) "Book • UGX $price" else "Join free") }
+                            ) { Text(if (joined) "Joined" else if (paid && price > 0) "Book â€¢ UGX $price" else "Join free") }
                         }
                     }
                     item(key = "tickets-hdr") {
@@ -1356,13 +1408,13 @@ fun EventsScreen(api: Api, onBack: () -> Unit) {
                     OutlinedTextField(value = bookQty, onValueChange = { bookQty = it.filter { c -> c.isDigit() }.take(2) }, label = { Text("Quantity") }, singleLine = true, modifier = Modifier.fillMaxWidth())
                     OutlinedTextField(value = bookPhone, onValueChange = { bookPhone = it.filter { c -> c.isDigit() }.take(12) }, label = { Text("Payment phone") }, singleLine = true, modifier = Modifier.fillMaxWidth())
                     OutlinedButton(onClick = { bookPicker.launch("image/*") }, modifier = Modifier.fillMaxWidth()) {
-                        Text(if (bookShot == null) "Attach payment screenshot" else "Screenshot attached ✓")
+                        Text(if (bookShot == null) "Attach payment screenshot" else "Screenshot attached âœ“")
                     }
                 }
             },
             confirmButton = {
                 TextButton(enabled = !booking && bookShot != null, onClick = { scope.launch { submitBooking(i) } }) {
-                    Text(if (booking) "Booking…" else "Book")
+                    Text(if (booking) "Bookingâ€¦" else "Book")
                 }
             },
             dismissButton = { TextButton(enabled = !booking, onClick = { bookingFor = null }) { Text(tr("Cancel")) } }
@@ -1403,7 +1455,7 @@ private fun MyTickets(uid: String) {
                 Column(Modifier.weight(1f)) {
                     Text((t["ticketId"] as? String ?: "Ticket"), fontWeight = FontWeight.Bold)
                     Text(
-                        "${(t["eventTitle"] as? String).orEmpty()} • ${status.replaceFirstChar { c -> c.uppercase() }}",
+                        "${(t["eventTitle"] as? String).orEmpty()} â€¢ ${status.replaceFirstChar { c -> c.uppercase() }}",
                         style = MaterialTheme.typography.bodySmall,
                         color = MaterialTheme.colorScheme.onSurfaceVariant
                     )
@@ -1482,7 +1534,7 @@ fun WalletScreen(api: Api, onBack: () -> Unit) {
             Spacer(Modifier.height(8.dp))
             OutlinedTextField(value = amount, onValueChange = { amount = it.filter { c -> c.isDigit() }.take(9) }, label = { Text("Amount (UGX, min 5,000)") }, singleLine = true, modifier = Modifier.fillMaxWidth())
             Spacer(Modifier.height(8.dp))
-            OutlinedTextField(value = phone, onValueChange = { phone = it.filter { c -> c.isDigit() }.take(10) }, label = { Text("Mobile money number (07…)") }, singleLine = true, modifier = Modifier.fillMaxWidth())
+            OutlinedTextField(value = phone, onValueChange = { phone = it.filter { c -> c.isDigit() }.take(10) }, label = { Text("Mobile money number (07â€¦)") }, singleLine = true, modifier = Modifier.fillMaxWidth())
             Spacer(Modifier.height(8.dp))
             Row(horizontalArrangement = Arrangement.spacedBy(8.dp)) {
                 listOf("MTN", "Airtel").forEach { p ->
@@ -1643,7 +1695,7 @@ fun InviteScreen(api: Api, onBack: () -> Unit) {
             }
             Spacer(Modifier.height(16.dp))
             when {
-                loading -> LoadingState(label = "Loading invites…")
+                loading -> LoadingState(label = "Loading invitesâ€¦")
                 error.isNotBlank() && invites.isEmpty() -> ErrorState(error)
                 invites.isEmpty() -> Text("No invites yet. Share your link above.", color = MaterialTheme.colorScheme.onSurfaceVariant)
                 else -> invites.forEach { inv ->
@@ -1707,7 +1759,7 @@ fun RankingsScreen(api: Api, onBack: () -> Unit) {
     ) { padding ->
         Column(Modifier.padding(padding).fillMaxSize()) {
             when {
-                loading -> LoadingState(label = "Loading rankings…")
+                loading -> LoadingState(label = "Loading rankingsâ€¦")
                 error.isNotBlank() && rows.isEmpty() -> ErrorState(error)
                 rows.isEmpty() -> EmptyState(icon = Icons.Default.Leaderboard, title = "No rankings yet", subtitle = "Play quizzes to earn points.")
                 else -> LazyColumn(Modifier.fillMaxSize(), contentPadding = PaddingValues(16.dp), verticalArrangement = Arrangement.spacedBy(8.dp)) {
@@ -1724,6 +1776,159 @@ fun RankingsScreen(api: Api, onBack: () -> Unit) {
                                 Text("@${(r["username"] as? String).orEmpty()}", style = MaterialTheme.typography.bodySmall, color = MaterialTheme.colorScheme.onSurfaceVariant)
                             }
                             Text("${(r["points"] as? Number)?.toLong() ?: 0} pts", color = MaterialTheme.colorScheme.primary, fontWeight = FontWeight.Bold)
+                        }
+                    }
+                }
+            }
+        }
+    }
+}
+
+// ==================================================================== videos
+
+@OptIn(androidx.compose.foundation.ExperimentalFoundationApi::class, ExperimentalMaterial3Api::class)
+@Composable
+fun VideoLessonsScreen(api: Api, onBack: () -> Unit) {
+    val context = LocalContext.current
+    var items by remember { mutableStateOf<List<Map<String, Any?>>>(emptyList()) }
+    var ids by remember { mutableStateOf<List<String>>(emptyList()) }
+    var loading by remember { mutableStateOf(true) }
+    var error by remember { mutableStateOf("") }
+    var search by remember { mutableStateOf("") }
+
+    LaunchedEffect(Unit) {
+        loading = items.isEmpty()
+        val cacheKey = "study.videos"
+        fun apply(data: StudyDocs) {
+            if (data.rows.isNotEmpty() || items.isEmpty()) {
+                ids = data.ids
+                items = data.rows
+            }
+            error = ""
+            loading = false
+        }
+
+        DeviceCache.memory<StudyDocs>(cacheKey)?.let(::apply)
+        runCatching { loadDocs("videos", com.google.firebase.firestore.Source.CACHE) }.getOrNull()?.let(::apply)
+
+        val remote = runCatching { loadPublicJsonArray(context, "/videos/public", "items") }.getOrNull()
+        if (remote != null && remote.rows.isNotEmpty()) {
+            DeviceCache.put(cacheKey, remote)
+            apply(remote)
+            return@LaunchedEffect
+        }
+
+        val fresh = runCatching { loadDocs("videos", com.google.firebase.firestore.Source.DEFAULT) }.getOrNull()
+        if (fresh != null) {
+            DeviceCache.put(cacheKey, fresh)
+            apply(fresh)
+        } else if (items.isEmpty()) {
+            error = "Couldn't load video lessons. Check your internet."
+        }
+        loading = false
+    }
+
+    fun openUrl(url: String) {
+        val clean = url.trim()
+        if (clean.isBlank()) return
+        runCatching {
+            val intent = android.content.Intent(android.content.Intent.ACTION_VIEW, android.net.Uri.parse(clean))
+            context.startActivity(intent)
+        }.onFailure {
+            android.widget.Toast.makeText(context, "Couldn't open this video.", android.widget.Toast.LENGTH_SHORT).show()
+        }
+    }
+
+    Scaffold(
+        containerColor = androidx.compose.ui.graphics.Color.Transparent,
+        topBar = {
+            TopAppBar(title = { Text("Video Lessons") }, navigationIcon = {
+                IconButton(onClick = onBack) { Icon(Icons.AutoMirrored.Filled.ArrowBack, "Back") }
+            })
+        }
+    ) { padding ->
+        LazyColumn(
+            modifier = Modifier.padding(padding).fillMaxSize(),
+            contentPadding = PaddingValues(horizontal = 16.dp, vertical = 8.dp),
+            verticalArrangement = Arrangement.spacedBy(10.dp)
+        ) {
+            stickyHeader(key = "videos-search") {
+                Box(Modifier.fillMaxWidth().background(MaterialTheme.colorScheme.background)) {
+                    OutlinedTextField(
+                        value = search,
+                        onValueChange = { search = it },
+                        singleLine = true,
+                        leadingIcon = { Icon(Icons.Default.Search, contentDescription = "Search") },
+                        placeholder = { Text("Search video lessons") },
+                        modifier = Modifier.fillMaxWidth()
+                    )
+                }
+            }
+
+            val q = search.trim().lowercase()
+            val shown = items.indices.filter { i ->
+                val v = items[i]
+                q.isBlank() || listOfNotNull(
+                    v["title"] as? String,
+                    v["description"] as? String,
+                    v["category"] as? String
+                ).any { it.lowercase().contains(q) }
+            }
+
+            when {
+                loading -> item { LoadingState(Modifier.height(320.dp), label = "Loading video lessons…") }
+                error.isNotBlank() && items.isEmpty() -> item { ErrorState(error, Modifier.height(320.dp)) }
+                items.isEmpty() -> item {
+                    EmptyState(
+                        icon = Icons.Default.PlayCircle,
+                        title = "No video lessons yet",
+                        subtitle = "New lessons from admin appear here automatically.",
+                        modifier = Modifier.height(320.dp)
+                    )
+                }
+                shown.isEmpty() -> item { Text("No matching videos.", color = MaterialTheme.colorScheme.onSurfaceVariant) }
+                else -> items(shown, key = { ids[it] }) { i ->
+                    val v = items[i]
+                    val title = (v["title"] as? String).orEmpty().ifBlank { "Video lesson" }
+                    val desc = (v["description"] as? String).orEmpty()
+                    val category = (v["category"] as? String).orEmpty()
+                    val url = ((v["url"] as? String) ?: (v["videoUrl"] as? String) ?: (v["downloadUrl"] as? String)).orEmpty()
+                    val thumb = ((v["thumbnailUrl"] as? String) ?: (v["image"] as? String) ?: (v["imageUrl"] as? String)).orEmpty()
+                    Row(
+                        Modifier.fillMaxWidth().clip(RoundedCornerShape(16.dp))
+                            .background(MaterialTheme.colorScheme.surfaceContainerHigh)
+                            .clickable(enabled = url.isNotBlank()) { openUrl(url) }
+                            .padding(14.dp),
+                        verticalAlignment = Alignment.CenterVertically
+                    ) {
+                        if (thumb.isNotBlank()) {
+                            RemoteImage(url = thumb, modifier = Modifier.size(72.dp).clip(RoundedCornerShape(12.dp)))
+                            Spacer(Modifier.width(12.dp))
+                        } else {
+                            Icon(Icons.Default.PlayCircle, null, tint = MaterialTheme.colorScheme.primary, modifier = Modifier.size(36.dp))
+                            Spacer(Modifier.width(12.dp))
+                        }
+                        Column(Modifier.weight(1f)) {
+                            Text(title, fontWeight = FontWeight.Bold, maxLines = 2, overflow = TextOverflow.Ellipsis)
+                            if (category.isNotBlank()) Text(category, style = MaterialTheme.typography.labelSmall, color = MaterialTheme.colorScheme.primary)
+                            if (desc.isNotBlank()) Text(desc, style = MaterialTheme.typography.bodySmall, color = MaterialTheme.colorScheme.onSurfaceVariant, maxLines = 2, overflow = TextOverflow.Ellipsis)
+                            Spacer(Modifier.height(8.dp))
+                            Row(horizontalArrangement = Arrangement.spacedBy(8.dp)) {
+                                Button(onClick = { openUrl(url) }, enabled = url.isNotBlank(), contentPadding = PaddingValues(horizontal = 12.dp, vertical = 4.dp)) {
+                                    Text("Watch")
+                                }
+                                if (url.isNotBlank()) {
+                                    OutlinedButton(onClick = {
+                                        val intent = android.content.Intent(android.content.Intent.ACTION_SEND).apply {
+                                            type = "text/plain"
+                                            putExtra(android.content.Intent.EXTRA_TEXT, "$title\n$url")
+                                        }
+                                        context.startActivity(android.content.Intent.createChooser(intent, "Share video"))
+                                    }, contentPadding = PaddingValues(horizontal = 12.dp, vertical = 4.dp)) {
+                                        Text("Share")
+                                    }
+                                }
+                            }
                         }
                     }
                 }

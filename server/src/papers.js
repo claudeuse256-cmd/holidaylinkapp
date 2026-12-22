@@ -75,15 +75,27 @@ export function mountPapers(app, { db, guard }) {
     try {
       const s = await db().collection('papers').limit(300).get();
       const g = await db().collection('guides').limit(300).get();
-      const pick = (d) => ({
-        id: d.id,
-        title: String(d.get('title') || ''),
-        category: String(d.get('category') || ''),
-        year: String(d.get('year') || ''),
-        fileUrl: String(d.get('fileUrl') || ''),
-        price: Math.max(0, Number(d.get('paperPrice') || 0))
-      });
-      res.json({ papers: s.docs.map(pick), guides: g.docs.map(pick), ...(await getPricing()) });
+      const pick = (d) => {
+        const price = Math.max(0, Number(d.get('paperPrice') ?? d.get('price') ?? 0));
+        const stamp = (v) => (v && typeof v.toDate === 'function') ? v.toDate().toISOString() : (v || '');
+        return {
+          id: d.id,
+          title: String(d.get('title') || ''),
+          subject: String(d.get('subject') || ''),
+          class: String(d.get('class') || ''),
+          category: String(d.get('category') || d.get('class') || ''),
+          year: String(d.get('year') || ''),
+          board: String(d.get('board') || ''),
+          fileUrl: String(d.get('fileUrl') || d.get('url') || d.get('driveUrl') || ''),
+          fileType: String(d.get('fileType') || ''),
+          price,
+          paperPrice: price,
+          createdAt: stamp(d.get('createdAt') || d.get('timestamp')),
+          timestamp: stamp(d.get('timestamp') || d.get('createdAt')),
+        };
+      };
+      const newest = (list) => list.sort((a, b) => String(b.createdAt || b.timestamp || '').localeCompare(String(a.createdAt || a.timestamp || '')));
+      res.json({ papers: newest(s.docs.map(pick)), guides: newest(g.docs.map(pick)), ...(await getPricing()) });
     } catch (e) { res.status(500).json({ error: 'FAILED' }); }
   });
 

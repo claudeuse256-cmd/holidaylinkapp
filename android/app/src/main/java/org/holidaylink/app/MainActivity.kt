@@ -323,6 +323,7 @@ private sealed interface Destination {
     data object Feed : Destination
     data object Quizzes : Destination
     data object Papers : Destination
+    data object VideoLessons : Destination
     data object Events : Destination
     data object Wallet : Destination
     data object Rankings : Destination
@@ -340,6 +341,7 @@ private fun nativeDestinationFor(route: String): Destination = when {
     route == "native:feed" || route == "feed.html" -> Destination.Feed
     route == "native:quizzes" || route == "quizzes.html" -> Destination.Quizzes
     route == "native:papers" || route == "papers.html" -> Destination.Papers
+    route == "native:videos" || route == "videos.html" -> Destination.VideoLessons
     route == "native:events" || route == "events.html" -> Destination.Events
     route == "native:wallet" -> Destination.Wallet
     route == "native:rankings" -> Destination.Rankings
@@ -355,7 +357,8 @@ private fun nativeDestinationFor(route: String): Destination = when {
     route == "room.html" -> Destination.Tabs
     route == "invite.html" -> Destination.Invite
     route.startsWith("http") -> Destination.WebFeature("HolidayLink", route)
-    route.endsWith(".html") -> Destination.Feed
+    // Unknown web pages should not silently dump users into Feed.
+    route.endsWith(".html") -> Destination.FeatureHub
     else -> Destination.FeatureHub
 }
 
@@ -1038,6 +1041,8 @@ private fun SignedInApp(
 
         Destination.Papers -> PapersScreen(api = api, onBack = pop)
 
+        Destination.VideoLessons -> VideoLessonsScreen(api = api, onBack = pop)
+
         Destination.Events -> EventsScreen(api = api, onBack = pop)
 
         Destination.Wallet -> WalletScreen(api = api, onBack = pop)
@@ -1194,7 +1199,8 @@ private fun SignedInApp(
 /** Study Buddy open_page targets mapped onto native destinations. */
 private fun aiPageDestination(page: String): Destination = when (page.lowercase()) {
     "quizzes", "papers", "study" -> Destination.Ai
-    "events", "videos", "daily_feed", "feed", "dashboard" -> Destination.Status(false)
+    "videos" -> Destination.VideoLessons
+    "events", "daily_feed", "feed", "dashboard" -> Destination.Status(false)
     "store", "wallet" -> Destination.Store
     "chat", "room" -> Destination.Tabs
     "invite" -> Destination.NewChat
@@ -1496,13 +1502,18 @@ private fun GlassStatusRow(api: Api, me: Me?, onOpenStatus: () -> Unit, onPostSt
         // Painted from the phone's own cache first (instant on every reopen, even offline), then
         // refreshed from the server; people are looked up together, not one by one.
         suspend fun build(snap: com.google.firebase.firestore.QuerySnapshot) {
-            val unknown = snap.documents.mapNotNull { it.getString("userId") }
+            // Query filters active statuses; sorting here makes "most recent first" true for
+            // cached snapshots too, and linkedMapOf then keeps each author's newest status.
+            val docs = snap.documents
+                .filter { (it.safeTimestamp("expiresAt")?.toDate()?.time ?: 0L) > ServerClock.nowMs() }
+                .sortedByDescending { it.safeTimestampSeconds("createdAt") }
+            val unknown = docs.mapNotNull { it.getString("userId") }
                 .filter { it.isNotBlank() && StatusStripCache.profiles[it] == null }.distinct()
             val resolved = if (unknown.isEmpty()) emptyMap() else {
                 runCatching { FirestoreChat.resolvePeers(unknown) }.getOrDefault(emptyMap())
             }
             val seen = linkedMapOf<String, Triple<String, String, String?>>()
-            snap.documents.forEach { d ->
+            docs.forEach { d ->
                 val userId = d.getString("userId").orEmpty()
                 if (userId.isBlank() || seen.containsKey(userId)) return@forEach
                 val known = StatusStripCache.profiles[userId]
@@ -1518,20 +1529,19 @@ private fun GlassStatusRow(api: Api, me: Me?, onOpenStatus: () -> Unit, onPostSt
             // Green / grey rings around profile pictures (new vs already seen statuses).
             org.holidaylink.app.ui.StatusRings.update(
                 ringContext,
-                snap.documents
-                    .groupBy { it.getString("userId").orEmpty() }
+                docs.groupBy { it.getString("userId").orEmpty() }
                     .filterKeys { it.isNotBlank() }
                     .mapValues { entry -> entry.value.map { doc -> doc.id } }
             )
             people = seen.values.take(12)
             StatusStripCache.people = people
-                HomeCollapse.people = people
+            HomeCollapse.people = people
             StatusStripCache.at = System.currentTimeMillis()
         }
         runCatching {
             val now = ServerClock.now()
             val query = FirebaseBackend.db.collection("statuses")
-                .whereGreaterThan("expiresAt", now).orderBy("expiresAt").limit(60)
+                .whereGreaterThan("expiresAt", now).orderBy("expiresAt")
             if (people.isEmpty()) {
                 runCatching { build(query.get(com.google.firebase.firestore.Source.CACHE).await()) }
             }

@@ -1291,6 +1291,97 @@ app.get('/feed/public', async (_req, res) => {
   }
 });
 
+// ---------------------------------------------------------------- public store list (app fallback when Firestore client reads are blocked)
+app.get('/store/public', async (_req, res) => {
+  try {
+    const s = await db().collection('products').limit(200).get();
+    const stamp = (v) => (v && typeof v.toDate === 'function') ? v.toDate().toISOString() : (v || '');
+    const items = s.docs.map((d) => {
+      const x = d.data() || {};
+      const price = Math.max(0, Number(x.price ?? x.priceMinor ?? 0));
+      const priceMinorRaw = Number(x.priceMinor);
+      return {
+        id: d.id,
+        title: String(x.title || x.name || ''),
+        name: String(x.name || x.title || ''),
+        description: String(x.description || ''),
+        category: String(x.category || ''),
+        price,
+        priceMinor: Number.isFinite(priceMinorRaw) ? priceMinorRaw : Math.round(price * 100),
+        currency: String(x.currency || 'TZS').toUpperCase().slice(0, 8),
+        image: String(x.image || x.imageUrl || ''),
+        imageUrl: String(x.imageUrl || x.image || ''),
+        status: String(x.status || 'active'),
+        stock: x.stock == null ? null : Number(x.stock),
+        createdAt: stamp(x.createdAt),
+        timestamp: stamp(x.timestamp || x.createdAt),
+      };
+    }).filter((v) => v.status !== 'archived' && v.status !== 'hidden')
+      .sort((a, b) => String(b.createdAt || b.timestamp || '').localeCompare(String(a.createdAt || a.timestamp || '')));
+    res.json({ items });
+  } catch (e) {
+    console.error('[store/public]', e.message);
+    res.status(500).json({ error: 'FAILED' });
+  }
+});
+
+// Legacy alias used by older Android builds (raw array shape).
+app.get('/store/items', async (_req, res) => {
+  try {
+    const s = await db().collection('products').limit(200).get();
+    const items = s.docs.map((d) => {
+      const x = d.data() || {};
+      const price = Math.max(0, Number(x.price ?? x.priceMinor ?? 0));
+      return {
+        id: d.id,
+        title: String(x.title || x.name || ''),
+        description: String(x.description || ''),
+        price_minor: Number.isFinite(Number(x.priceMinor)) ? Number(x.priceMinor) : Math.round(price * 100),
+        currency: String(x.currency || 'TZS').toUpperCase().slice(0, 8),
+        image_url: String(x.imageUrl || x.image || ''),
+      };
+    });
+    res.json(items);
+  } catch (e) {
+    console.error('[store/items]', e.message);
+    res.status(500).json({ error: 'FAILED' });
+  }
+});
+
+// ---------------------------------------------------------------- public video lessons (app fallback when Firestore client reads are blocked)
+app.get('/videos/public', async (_req, res) => {
+  try {
+    const s = await db().collection('videos').limit(200).get();
+    const stamp = (v) => (v && typeof v.toDate === 'function') ? v.toDate().toISOString() : (v || '');
+    const items = s.docs.map((d) => {
+      const x = d.data() || {};
+      return {
+        id: d.id,
+        title: String(x.title || ''),
+        description: String(x.description || ''),
+        url: String(x.url || x.videoUrl || x.downloadUrl || ''),
+        videoUrl: String(x.videoUrl || x.url || ''),
+        downloadUrl: String(x.downloadUrl || x.url || ''),
+        thumbnailUrl: String(x.thumbnailUrl || x.image || x.imageUrl || ''),
+        category: String(x.category || ''),
+        order: typeof x.order === 'number' ? x.order : null,
+        createdAt: stamp(x.createdAt || x.timestamp),
+        timestamp: stamp(x.timestamp || x.createdAt),
+      };
+    }).filter((v) => v.title || v.url)
+      .sort((a, b) => {
+        const ao = typeof a.order === 'number' ? a.order : 999999;
+        const bo = typeof b.order === 'number' ? b.order : 999999;
+        if (ao !== bo) return ao - bo;
+        return String(b.timestamp || '').localeCompare(String(a.timestamp || ''));
+      });
+    res.json({ items });
+  } catch (e) {
+    console.error('[videos/public]', e.message);
+    res.status(500).json({ error: 'FAILED' });
+  }
+});
+
 // ---------------------------------------------------------------- public link previews (for web share pages / deep links)
 app.get('/link-preview/user/:id', async (req, res) => {
   try {

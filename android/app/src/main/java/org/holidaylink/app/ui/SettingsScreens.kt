@@ -143,6 +143,7 @@ fun SettingsScaffold(
     onBack: () -> Unit,
     snackbar: SnackbarHostState,
     showBack: Boolean = true,
+    contentScrollable: Boolean = true,
     content: @Composable () -> Unit
 ) {
     Scaffold(
@@ -165,7 +166,7 @@ fun SettingsScaffold(
             Modifier
                 .padding(padding)
                 .fillMaxSize()
-                .verticalScroll(rememberScrollState())
+                .then(if (contentScrollable) Modifier.verticalScroll(rememberScrollState()) else Modifier)
         ) { content() }
     }
 }
@@ -2392,7 +2393,7 @@ fun HiddenChatsScreen(onBack: () -> Unit) {
         loading = false
     }
 
-    SettingsScaffold("Hidden chats", onBack, snackbar) {
+    SettingsScaffold("Hidden chats", onBack, snackbar, contentScrollable = false) {
         when {
             loading -> LoadingState(label = "Loading hidden chats...")
             hiddenIds.isEmpty() -> EmptyState(

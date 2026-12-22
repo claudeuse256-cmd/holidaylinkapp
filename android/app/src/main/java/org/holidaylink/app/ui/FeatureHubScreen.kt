@@ -1,4 +1,4 @@
-package org.holidaylink.app.ui
+﻿package org.holidaylink.app.ui
 
 import org.holidaylink.app.net.ServerClock
 import androidx.compose.foundation.background
@@ -40,6 +40,8 @@ import kotlinx.coroutines.tasks.await
 import org.holidaylink.app.media.MediaPicker
 import org.holidaylink.app.net.Api
 import org.holidaylink.app.net.ApiException
+import org.holidaylink.app.net.DeviceCache
+import org.holidaylink.app.net.awaitOrNull
 import org.holidaylink.app.net.safeTimestamp
 import org.holidaylink.app.net.FirebaseBackend
 import org.holidaylink.app.net.Imgbb
@@ -106,6 +108,7 @@ private val sections = listOf(
         listOf(
             HolidayFeature("Quizzes", "Test yourself and track your progress", Icons.Default.Quiz, listOf(Color(0xFF8B5CF6), Color(0xFF2563EB)), "native:quizzes"),
             HolidayFeature("Past Papers", "Find revision papers by subject and year", Icons.Default.Description, listOf(Color(0xFFF59E0B), Color(0xFFEF4444)), "native:papers"),
+            HolidayFeature("Video Lessons", "Watch lessons shared by the HolidayLink team", Icons.Default.PlayCircle, listOf(Color(0xFFEF4444), Color(0xFFF97316)), "native:videos"),
             HolidayFeature("AI Homework Help", "Ask HolidayLink AI for study help", Icons.Default.SmartToy, listOf(Color(0xFF06B6D4), Color(0xFF7C3AED)), "native:ai"),
             HolidayFeature("Rankings", "See quiz points and student rankings", Icons.Default.Leaderboard, listOf(Color(0xFFF59E0B), Color(0xFFEF4444)), "native:rankings")
         )
@@ -183,7 +186,7 @@ private fun FeatureCard(feature: HolidayFeature, onClick: () -> Unit) {
             Spacer(Modifier.height(2.dp))
             Text(feature.subtitle, style = MaterialTheme.typography.bodySmall, color = MaterialTheme.colorScheme.onSurfaceVariant, maxLines = 2)
         }
-        Text("›", style = MaterialTheme.typography.titleLarge, color = MaterialTheme.colorScheme.primary)
+        Text("â€º", style = MaterialTheme.typography.titleLarge, color = MaterialTheme.colorScheme.primary)
     }
 }
 
@@ -206,32 +209,48 @@ fun StoreScreen(api: Api?, onBack: () -> Unit) {
     var placing by remember { mutableStateOf(false) }
     val uid = FirebaseBackend.uid.orEmpty()
 
-    DisposableEffect(Unit) {
-        val regProducts = FirebaseBackend.db.collection("products")
-            .orderBy("createdAt", com.google.firebase.firestore.Query.Direction.DESCENDING)
-            .limit(100).addSnapshotListener { snap, e ->
-                if (e != null) {
-                    error = "Couldn't load store. Check your internet."
-                } else {
-                    @Suppress("UNCHECKED_CAST")
-                    products = snap?.documents?.map { it.data.orEmpty() as Map<String, Any?> }.orEmpty()
-                    ids = snap?.documents?.map { it.id }.orEmpty()
-                    error = ""
-                }
-                loading = false
+    LaunchedEffect(Unit) {
+        loading = products.isEmpty()
+        val cacheKey = "store.products"
+        fun apply(data: StudyDocs) {
+            if (data.rows.isNotEmpty() || products.isEmpty()) {
+                ids = data.ids
+                products = data.rows
             }
-        val regOrders = FirebaseBackend.db.collection("storeOrders")
-            .whereEqualTo("userId", uid)
-            .limit(50).addSnapshotListener { snap, _ ->
+            error = ""
+            loading = false
+        }
+
+        DeviceCache.memory<StudyDocs>(cacheKey)?.let(::apply)
+        runCatching { loadDocs("products", com.google.firebase.firestore.Source.CACHE) }.getOrNull()?.let(::apply)
+
+        val remote = runCatching { loadPublicJsonArray(context, "/store/public", "items") }.getOrNull()
+        if (remote != null && remote.rows.isNotEmpty()) {
+            DeviceCache.put(cacheKey, remote)
+            apply(remote)
+        } else {
+            val fresh = runCatching { loadDocs("products", com.google.firebase.firestore.Source.DEFAULT) }.getOrNull()
+            if (fresh != null) {
+                DeviceCache.put(cacheKey, fresh)
+                apply(fresh)
+            } else if (products.isEmpty()) {
+                error = "Couldn't load store. Check your internet."
+            }
+        }
+
+        // Load my orders separately; do not block product display.
+        runCatching {
+            if (uid.isNotBlank()) {
+                val snap = FirebaseBackend.db.collection("storeOrders").whereEqualTo("userId", uid).limit(50).get().awaitOrNull()
                 @Suppress("UNCHECKED_CAST")
                 orders = snap?.documents
                     ?.sortedByDescending { it.safeTimestamp("timestamp")?.seconds ?: 0L }
                     ?.map { it.data.orEmpty() as Map<String, Any?> }
                     .orEmpty()
             }
-        onDispose { regProducts.remove(); regOrders.remove() }
+        }
+        loading = false
     }
-
     val shotPicker = androidx.activity.compose.rememberLauncherForActivityResult(
         androidx.activity.result.contract.ActivityResultContracts.GetContent()
     ) { uri -> shotUri = uri }
@@ -291,9 +310,9 @@ fun StoreScreen(api: Api?, onBack: () -> Unit) {
     }
 
     Column(Modifier.fillMaxSize()) {
-        GlassTopBar(title = "Store", subtitle = "Plans • Packs • Updates live", onBack = onBack)
+        GlassTopBar(title = "Store", subtitle = "Plans â€¢ Packs â€¢ Updates live", onBack = onBack)
         when {
-            loading -> LoadingState(label = "Loading store…")
+            loading -> LoadingState(label = "Loading storeâ€¦")
             error.isNotBlank() && products.isEmpty() -> ErrorState(error)
             products.isEmpty() -> EmptyState(icon = Icons.Default.ShoppingBag, title = "Store is empty", subtitle = "New items from admin appear here automatically.")
             else -> LazyColumn(contentPadding = PaddingValues(16.dp), verticalArrangement = Arrangement.spacedBy(12.dp)) {
@@ -345,7 +364,7 @@ fun StoreScreen(api: Api?, onBack: () -> Unit) {
                         val o = orders[i]
                         Row(Modifier.fillMaxWidth().padding(vertical = 6.dp)) {
                             Column(Modifier.weight(1f)) {
-                                Text("UGX ${o["totalAmount"] ?: 0} • ${(o["status"] as? String) ?: "pending"}")
+                                Text("UGX ${o["totalAmount"] ?: 0} â€¢ ${(o["status"] as? String) ?: "pending"}")
                                 Text(
                                     (o["timestamp"] as? Timestamp)?.toDate()?.toString().orEmpty().take(16),
                                     style = MaterialTheme.typography.labelSmall,
@@ -377,13 +396,13 @@ fun StoreScreen(api: Api?, onBack: () -> Unit) {
                     OutlinedButton(onClick = { shotPicker.launch("image/*") }, modifier = Modifier.fillMaxWidth()) {
                         Icon(Icons.Default.CloudUpload, null, Modifier.size(18.dp))
                         Spacer(Modifier.width(6.dp))
-                        Text(if (shotUri == null) "Payment screenshot (optional)" else "Screenshot attached ✓")
+                        Text(if (shotUri == null) "Payment screenshot (optional)" else "Screenshot attached âœ“")
                     }
                 }
             },
             confirmButton = {
                 TextButton(enabled = !placing, onClick = { scope.launch { placeOrder(i) } }) {
-                    Text(if (placing) "Placing…" else "Place order")
+                    Text(if (placing) "Placingâ€¦" else "Place order")
                 }
             },
             dismissButton = { TextButton(enabled = !placing, onClick = { buying = null }) { Text(tr("Cancel")) } }
@@ -394,7 +413,7 @@ fun StoreScreen(api: Api?, onBack: () -> Unit) {
 @Composable
 private fun GlassHeroCard(
     title: String = "More Than Just a Chat App",
-    subtitle: String = "Learn • Connect • Grow with HolidayLink",
+    subtitle: String = "Learn â€¢ Connect â€¢ Grow with HolidayLink",
     icon: ImageVector = Icons.Default.AutoAwesome
 ) {
     Box(
