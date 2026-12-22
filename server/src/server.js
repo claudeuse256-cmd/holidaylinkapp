@@ -644,7 +644,7 @@ app.post('/push/send', async (req, res) => {
 // ---------------------------------------------------------------- unread message reminder push sweep
 
 const unreadReminderSent = new Map(); // key: chatId:uid -> ms
-const REMIND_EVERY_MS = 5 * 60 * 1000;
+const REMIND_EVERY_MS = 60 * 60 * 1000; // sweep interval and per-chat re-remind cooldown
 const REMIND_MAX_AGE_MS = 24 * 60 * 60 * 1000;
 function remindKey(chatId, uid) { return `${chatId}:${uid}`; }
 function canSendUnreadReminder(chatId, uid) {
@@ -1200,10 +1200,12 @@ app.post('/schedule/cancel', async (req, res) => {
 
 let scheduleDispatchBusy = false;
 async function dispatchDueScheduledMessages() {
-  if (!serviceAccount || scheduleDispatchBusy) return;
+  if (!serviceAccount || scheduleDispatchBusy) return 0;
   scheduleDispatchBusy = true;
+  let dueCount = 0;
   try {
     const snap = await db().collection('scheduledMessages').where('atMs', '<=', Date.now()).limit(100).get();
+    dueCount = snap.docs.length;
     for (const job of snap.docs) {
       const item = job.data() || {};
       if (item.status !== 'pending' || Number(item.atMs || 0) > Date.now()) continue;
@@ -1250,6 +1252,7 @@ async function dispatchDueScheduledMessages() {
     }
   } catch (err) { console.error('[schedule] dispatcher failed:', err.message); }
   finally { scheduleDispatchBusy = false; }
+  return dueCount;
 }
 const adminApi = mountAdmin(app, { admin, db, pushToUser, normalizePhone });
 mountAdminApi(app);
@@ -1259,7 +1262,15 @@ mountLinks(app, { admin, db, verifyBearer });
 mountPreview(app, { verifyBearer });
 mountDiscover(app, { admin, db, verifyBearer });
 mountBots(app, { admin, db, pushToUser, adminGuard: adminApi.guard, verifyBearer, normalizePhone });
-setInterval(dispatchDueScheduledMessages, 10000).unref();
+// Poll fast (10 s) only while jobs were due on the last poll; an empty queue backs off to a
+// minute so an idle server is not paying a Firestore query 6 times a minute.
+const SCHEDULE_POLL_FAST_MS = 10000;
+const SCHEDULE_POLL_IDLE_MS = 60000;
+async function pollScheduledMessages() {
+  const due = await dispatchDueScheduledMessages().catch(() => 0);
+  setTimeout(pollScheduledMessages, due > 0 ? SCHEDULE_POLL_FAST_MS : SCHEDULE_POLL_IDLE_MS).unref();
+}
+setTimeout(pollScheduledMessages, SCHEDULE_POLL_FAST_MS).unref();
 
 // ---------------------------------------------------------------- public feed (app fallback when Firestore client reads are blocked)
 app.get('/feed/public', async (_req, res) => {
