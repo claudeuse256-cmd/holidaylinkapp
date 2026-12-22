@@ -801,6 +801,12 @@ fun SecurityScreen(api: Api, onBack: () -> Unit, onOpenBlocked: () -> Unit) {
                 )
                 if (settings.appLockEnabled && settings.biometricLockEnabled) {
                     Text(
+                        "Previews in the recent-apps screen are blurred so nothing is readable there.",
+                        style = MaterialTheme.typography.bodySmall,
+                        color = MaterialTheme.colorScheme.onSurfaceVariant,
+                        modifier = Modifier.padding(horizontal = 16.dp)
+                    )
+                    Text(
                         "Lock after leaving the app",
                         style = MaterialTheme.typography.labelLarge,
                         modifier = Modifier.padding(horizontal = 16.dp, vertical = 8.dp)

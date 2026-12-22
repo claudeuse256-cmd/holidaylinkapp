@@ -952,7 +952,7 @@ private fun StatusRow(
 	    }
 	    LaunchedEffect(playing) {
 	        while (playing) {
-	            delay(100)
+	            kotlinx.coroutines.delay(100)
 	            runCatching {
 	                if (!player.isPlaying) return@runCatching
 	                position = player.currentPosition.toLong()

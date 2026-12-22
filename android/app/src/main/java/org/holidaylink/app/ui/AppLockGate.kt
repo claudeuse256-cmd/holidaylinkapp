@@ -1,5 +1,13 @@
 package org.holidaylink.app.ui
 
+import android.graphics.Bitmap
+import android.graphics.Canvas
+import android.graphics.Paint
+import android.graphics.Rect
+import android.graphics.drawable.BitmapDrawable
+import android.view.View
+import android.view.ViewGroup
+import android.widget.ImageView
 import androidx.biometric.BiometricManager
 import androidx.biometric.BiometricManager.Authenticators.BIOMETRIC_WEAK
 import androidx.biometric.BiometricManager.BIOMETRIC_SUCCESS
@@ -16,7 +24,6 @@ import androidx.compose.ui.Modifier
 import androidx.compose.ui.platform.LocalContext
 import androidx.compose.ui.text.style.TextAlign
 import androidx.compose.ui.unit.dp
-import android.view.WindowManager
 import androidx.core.content.ContextCompat
 import androidx.fragment.app.FragmentActivity
 import androidx.lifecycle.Lifecycle
@@ -74,14 +81,58 @@ fun AppLockGate(content: @Composable () -> Unit) {
             }).authenticate(info)
         }
     }
-    DisposableEffect(activity, enabled, unlocked) {
-        val window = activity?.window
-        if (window != null && enabled && !unlocked) {
-            window.addFlags(WindowManager.LayoutParams.FLAG_SECURE)
-        } else {
-            window?.clearFlags(WindowManager.LayoutParams.FLAG_SECURE)
+    // Recents privacy: with app lock on, the preview the phone keeps for the recent-apps
+    // screen is a blurred picture of what was on screen instead of the real content. The
+    // blur cover goes over the window the moment the app is paused (before the system takes
+    // the thumbnail) and is lifted on resume, so it never shows in the foreground.
+    DisposableEffect(activity, enabled) {
+        val host = activity
+        if (host == null || !enabled) return@DisposableEffect onDispose { }
+        val lifecycle = host.lifecycle
+        var cover: ImageView? = null
+        fun lift() {
+            val view = cover ?: return
+            cover = null
+            runCatching { (view.parent as? ViewGroup)?.removeView(view) }
         }
-        onDispose { window?.clearFlags(WindowManager.LayoutParams.FLAG_SECURE) }
+        fun lay() {
+            lift()
+            // Rotations and theme switches recreate the activity; a cover on the dying window
+            // is pointless and could flash over the new one.
+            if (host.isChangingConfigurations) return
+            val parent = host.findViewById<ViewGroup>(android.R.id.content) ?: return
+            val decor = host.window?.decorView ?: return
+            val image = ImageView(host).apply {
+                scaleType = ImageView.ScaleType.FIT_XY
+                importantForAccessibility = View.IMPORTANT_FOR_ACCESSIBILITY_NO
+            }
+            val blurred = runCatching { blurForRecents(decor) }.getOrNull()
+            if (blurred != null) {
+                image.setImageBitmap(blurred)
+                (image.drawable as? BitmapDrawable)?.setFilterBitmap(true)
+            } else {
+                // Never leave the real content exposed if the snapshot could not be drawn.
+                image.setBackgroundColor(android.graphics.Color.rgb(24, 24, 27))
+            }
+            parent.addView(
+                image,
+                ViewGroup.LayoutParams(ViewGroup.LayoutParams.MATCH_PARENT, ViewGroup.LayoutParams.MATCH_PARENT)
+            )
+            cover = image
+        }
+        val observer = LifecycleEventObserver { _, event ->
+            when (event) {
+                Lifecycle.Event.ON_PAUSE -> lay()
+                Lifecycle.Event.ON_RESUME -> lift()
+                Lifecycle.Event.ON_DESTROY -> lift()
+                else -> { }
+            }
+        }
+        lifecycle.addObserver(observer)
+        onDispose {
+            lifecycle.removeObserver(observer)
+            lift()
+        }
     }
     if (!enabled || unlocked) { content(); return }
     Box(Modifier.fillMaxSize().background(MaterialTheme.colorScheme.background).padding(32.dp), contentAlignment = Alignment.Center) {
@@ -98,4 +149,73 @@ fun AppLockGate(content: @Composable () -> Unit) {
             if (error.isNotBlank()) Text(error, color = MaterialTheme.colorScheme.error, modifier = Modifier.padding(top = 12.dp))
         }
     }
+}
+
+/** Renders the screen small, blurs it, and paints it back large as the recents preview. */
+private fun blurForRecents(view: View): Bitmap {
+    val w = view.width
+    val h = view.height
+    require(w > 0 && h > 0)
+    val smallW = (w / 12f).toInt().coerceAtLeast(1)
+    val smallH = (h / 12f).toInt().coerceAtLeast(1)
+    val small = Bitmap.createBitmap(smallW, smallH, Bitmap.Config.ARGB_8888)
+    val smallCanvas = Canvas(small)
+    // An opaque base so nothing behind the cover can ever show through transparent insets.
+    val base = runCatching {
+        val tv = android.util.TypedValue()
+        view.context.theme.resolveAttribute(android.R.attr.colorBackground, tv, true)
+        tv.data
+    }.getOrDefault(android.graphics.Color.rgb(24, 24, 27))
+    smallCanvas.drawColor(base)
+    smallCanvas.scale(smallW.toFloat() / w, smallH.toFloat() / h)
+    view.draw(smallCanvas)
+    boxBlur(small, radius = 3, passes = 3)
+    val outW = (w / 2).coerceAtLeast(1)
+    val outH = (h / 2).coerceAtLeast(1)
+    val out = Bitmap.createBitmap(outW, outH, Bitmap.Config.ARGB_8888)
+    val outCanvas = Canvas(out)
+    outCanvas.drawBitmap(small, null, Rect(0, 0, outW, outH), Paint(Paint.FILTER_BITMAP_FLAG))
+    outCanvas.drawColor(android.graphics.Color.argb(46, 0, 0, 0))
+    small.recycle()
+    return out
+}
+
+/** Small three-pass box blur; cheap because it runs on the tiny downscaled bitmap. */
+private fun boxBlur(bitmap: Bitmap, radius: Int, passes: Int) {
+    val w = bitmap.width
+    val h = bitmap.height
+    if (w <= 0 || h <= 0 || radius <= 0) return
+    val pixels = IntArray(w * h)
+    bitmap.getPixels(pixels, 0, w, 0, 0, w, h)
+    val temp = IntArray(w * h)
+    val span = radius * 2 + 1
+    repeat(passes) {
+        for (y in 0 until h) {
+            for (x in 0 until w) {
+                var a = 0; var r = 0; var g = 0; var b = 0
+                for (k in -radius..radius) {
+                    val p = pixels[y * w + (x + k).coerceIn(0, w - 1)]
+                    a += (p ushr 24) and 0xff
+                    r += (p shr 16) and 0xff
+                    g += (p shr 8) and 0xff
+                    b += p and 0xff
+                }
+                temp[y * w + x] = ((a / span) shl 24) or ((r / span) shl 16) or ((g / span) shl 8) or (b / span)
+            }
+        }
+        for (y in 0 until h) {
+            for (x in 0 until w) {
+                var a = 0; var r = 0; var g = 0; var b = 0
+                for (k in -radius..radius) {
+                    val p = temp[(y + k).coerceIn(0, h - 1) * w + x]
+                    a += (p ushr 24) and 0xff
+                    r += (p shr 16) and 0xff
+                    g += (p shr 8) and 0xff
+                    b += p and 0xff
+                }
+                pixels[y * w + x] = ((a / span) shl 24) or ((r / span) shl 16) or ((g / span) shl 8) or (b / span)
+            }
+        }
+    }
+    bitmap.setPixels(pixels, 0, w, 0, 0, w, h)
 }
