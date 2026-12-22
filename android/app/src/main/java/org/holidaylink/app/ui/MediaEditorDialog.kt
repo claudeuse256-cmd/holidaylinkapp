@@ -1147,28 +1147,51 @@ private fun EditorVideoPreview(file: File, trimStartMs: Long, trimEndMs: Long) {
     val scheme = MaterialTheme.colorScheme
     var videoView by remember { mutableStateOf<android.widget.VideoView?>(null) }
     var playing by remember { mutableStateOf(false) }
+    val startNow = rememberUpdatedState(trimStartMs)
+    val endNow = rememberUpdatedState(trimEndMs)
+    val ready = remember { booleanArrayOf(false) }
 
     DisposableEffect(file) {
-        onDispose { runCatching { videoView?.stopPlayback() } }
+        onDispose {
+            ready[0] = false
+            runCatching { videoView?.stopPlayback() }
+        }
     }
-    // Follow the left handle: while it is dragged the preview shows that frame.
-    LaunchedEffect(trimStartMs) {
-        delay(120)
-        runCatching { if (trimEndMs > trimStartMs) videoView?.seekTo(trimStartMs.toInt()) }
-    }
-    LaunchedEffect(trimStartMs, trimEndMs, playing) {
-        while (playing) {
-            delay(120)
+    // One loop for the whole preview: dragging the handles only updates these values, so
+    // playback is never restarted or paused by a trim change. While playing, the clip loops
+    // from the right handle back to the left one; dragging the left handle jumps straight
+    // to the new start. Pausing shows the frame at the left handle.
+    LaunchedEffect(file) {
+        var lastStart = startNow.value
+        var holdUntil = 0L
+        while (true) {
+            delay(70)
             runCatching {
-                // Until the video length is known the end is 0: never loop on that, it kept
-                // seeking back to the start so the preview stuttered at the first frame.
-                if (trimEndMs <= trimStartMs) return@runCatching
                 val v = videoView ?: return@runCatching
-                if (!v.isPlaying) return@runCatching
+                if (!ready[0]) return@runCatching
+                val start = startNow.value
+                val end = endNow.value
+                val startMoved = start != lastStart
+                lastStart = start
+                if (!playing) {
+                    if (startMoved && end > start) v.seekTo(start.toInt())
+                    return@runCatching
+                }
+                val now = System.currentTimeMillis()
+                if (now < holdUntil) return@runCatching
                 val pos = v.currentPosition.toLong()
-                when {
-                    pos >= trimEndMs -> v.seekTo(trimStartMs.toInt())
-                    pos < trimStartMs - 250L -> v.seekTo(trimStartMs.toInt())
+                val total = v.duration.toLong()
+                if (end > start && (pos >= end || startMoved)) {
+                    v.seekTo(start.toInt())
+                    holdUntil = now + 220L
+                } else if (pos < start - 250L) {
+                    v.seekTo(start.toInt())
+                    holdUntil = now + 220L
+                }
+                if (!v.isPlaying) {
+                    // The player can sit paused at the end of the file instead of looping.
+                    if (total > 0 && pos >= total - 120L) v.seekTo(start.toInt())
+                    v.start()
                 }
             }
         }
@@ -1180,29 +1203,53 @@ private fun EditorVideoPreview(file: File, trimStartMs: Long, trimEndMs: Long) {
                 android.widget.VideoView(ctx).apply {
                     setVideoPath(file.absolutePath)
                     setOnPreparedListener { mp ->
-                        mp.isLooping = true
-                        seekTo(trimStartMs.toInt())
+                        mp.isLooping = false
+                        ready[0] = true
+                        val start = startNow.value
+                        if (start > 0) seekTo(start.toInt())
                         start()
                         playing = true
                     }
-                    setOnCompletionListener { playing = false }
+                    setOnCompletionListener {
+                        // Reached the end of the file; wrap back to the chosen start while playing.
+                        if (playing) {
+                            runCatching {
+                                seekTo(startNow.value.toInt())
+                                start()
+                            }
+                        }
+                    }
+                    setOnErrorListener { _, _, _ -> playing = false; true }
                     videoView = this
                 }
             },
             update = { v ->
-                if (playing && !v.isPlaying) v.start()
-                else if (!playing && v.isPlaying) v.pause()
+                if (ready[0]) {
+                    runCatching {
+                        if (playing && !v.isPlaying) v.start()
+                        else if (!playing && v.isPlaying) v.pause()
+                    }
+                }
             },
             modifier = Modifier.fillMaxSize()
         )
         IconButton(
             onClick = {
                 val v = videoView ?: return@IconButton
-                if (v.isPlaying) {
-                    v.pause()
+                if (playing) {
+                    runCatching { v.pause() }
                     playing = false
                 } else {
-                    v.start()
+                    val start = startNow.value
+                    val end = endNow.value
+                    runCatching {
+                        if (ready[0]) {
+                            val pos = v.currentPosition.toLong()
+                            // Resume inside the window; from outside it (or at its very end) start at the left handle.
+                            if (end > start && (pos < start || pos >= end - 40L)) v.seekTo(start.toInt())
+                            v.start()
+                        }
+                    }
                     playing = true
                 }
             },

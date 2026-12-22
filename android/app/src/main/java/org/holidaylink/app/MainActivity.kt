@@ -191,6 +191,7 @@ import org.holidaylink.app.ui.StoreScreen
 import org.holidaylink.app.ui.WebFeatureScreen
 import org.holidaylink.app.ui.HolidayFeature
 import org.holidaylink.app.ui.Avatar
+import org.holidaylink.app.ui.rememberHaptics
 import org.holidaylink.app.ui.LoadingState
 import org.holidaylink.app.ui.EmptyState
 import org.holidaylink.app.ui.ErrorState
@@ -1448,6 +1449,7 @@ private fun TabShell(
             GlassHeader(
                 me = me,
                 collapse = if (tab == Tab.Chats) HomeCollapse.fraction else 0f,
+                interactive = tab == Tab.Chats,
                 stories = HomeCollapse.people.ifEmpty { StatusStripCache.people },
                 onNewChat = onNewChat,
                 onPostStatus = onPostStatus,
@@ -1512,6 +1514,7 @@ private fun TabShell(
 private fun GlassHeader(
     me: Me?,
     collapse: Float,
+    interactive: Boolean = true,
     stories: List<Triple<String, String, String?>>,
     onNewChat: () -> Unit,
     onPostStatus: () -> Unit,
@@ -1523,6 +1526,17 @@ private fun GlassHeader(
     val f = collapse.coerceIn(0f, 1f)
     val shape = RoundedCornerShape(30.dp)
     val scheme = MaterialTheme.colorScheme
+    // Lift & Pop feedback: a firm tick when the strip locks into the header, a softer double
+    // tick when it slides back down. Ignored when the tab changes instead of scrolling.
+    val haptics = rememberHaptics()
+    var lastF by remember { mutableStateOf(f) }
+    LaunchedEffect(f, interactive) {
+        if (interactive) {
+            if (lastF < 0.5f && f >= 0.5f) haptics.collapse()
+            else if (lastF > 0.5f && f <= 0.5f) haptics.expand()
+        }
+        lastF = f
+    }
     Row(
         Modifier
             .fillMaxWidth()
@@ -1558,11 +1572,42 @@ private fun CollapsingSlot(
         button()
         return
     }
+    val reduceMotion = !AppSettings.state.animationsEnabled || AppSettings.state.performanceMode
+    // Lift & Pop: whichever side arrives after the 0.5 crossing springs in with a small
+    // overshoot (story circles when the strip goes up, icon buttons when it comes back).
+    val showedStory = f > 0.5f
+    val pop = remember { Animatable(1f) }
+    var lastShowed by remember { mutableStateOf(showedStory) }
+    LaunchedEffect(showedStory) {
+        if (showedStory == lastShowed) return@LaunchedEffect
+        lastShowed = showedStory
+        if (!reduceMotion) {
+            pop.snapTo(0.72f)
+            pop.animateTo(1f, spring(dampingRatio = 0.42f, stiffness = 380f))
+        }
+    }
+    // Icons fade out over the first 60% of the travel; story circles arrive between 38% and 86%.
+    val icT = (1f - f / 0.6f).coerceIn(0f, 1f)
+    val stT = ((f - 0.38f) / 0.48f).coerceIn(0f, 1f)
+    val iconBase = 1f - 0.35f * (1f - icT)
+    val storyBase = 0.55f + 0.45f * stT
     Box(Modifier.size(40.dp), contentAlignment = Alignment.Center) {
-        Box(Modifier.graphicsLayer { alpha = 1f - f; scaleX = 1f - 0.45f * f; scaleY = 1f - 0.45f * f }) { if (f < 0.98f) button() }
+        Box(
+            Modifier.graphicsLayer {
+                alpha = icT
+                val s = if (showedStory) iconBase else iconBase * pop.value
+                scaleX = s
+                scaleY = s
+            }
+        ) { if (icT > 0.02f) button() }
         Box(
             Modifier
-                .graphicsLayer { alpha = f; scaleX = 0.55f + 0.45f * f; scaleY = 0.55f + 0.45f * f }
+                .graphicsLayer {
+                    alpha = stT
+                    val s = if (showedStory) storyBase * pop.value else storyBase
+                    scaleX = s
+                    scaleY = s
+                }
                 .size(40.dp)
                 .segmentedStatusRing(story.first)
                 .padding(4.dp)
@@ -1675,8 +1720,10 @@ private fun GlassStatusRow(api: Api, me: Me?, onOpenStatus: () -> Unit, onPostSt
         }
     }
     DisposableEffect(Unit) { onDispose { HomeCollapse.fraction = 1f } }
-    LazyRow(
-        modifier = Modifier
+    // Lift & Pop: the measuring box stays untransformed so the collapse fraction cannot feed
+    // back on itself; the strip inside lifts, shrinks slightly and fades as it scrolls away.
+    Box(
+        Modifier
             .fillMaxWidth()
             .onGloballyPositioned { c ->
                 val h = c.size.height.toFloat()
@@ -1684,7 +1731,19 @@ private fun GlassStatusRow(api: Api, me: Me?, onOpenStatus: () -> Unit, onPostSt
                     HomeCollapse.fraction = ((HomeCollapse.headerBottom + h - c.boundsInWindow().bottom) / h).coerceIn(0f, 1f)
                 }
             }
-            .graphicsLayer { alpha = 1f - HomeCollapse.fraction * 0.8f }
+    ) {
+    LazyRow(
+        modifier = Modifier
+            .fillMaxWidth()
+            .graphicsLayer {
+                val f = HomeCollapse.fraction
+                alpha = 1f - f * 0.88f
+                translationY = -18.dp.toPx() * f
+                val s = 1f - 0.035f * f
+                scaleX = s
+                scaleY = s
+                transformOrigin = TransformOrigin(0.5f, 0f)
+            }
             .padding(top = 8.dp, bottom = 8.dp),
         contentPadding = androidx.compose.foundation.layout.PaddingValues(horizontal = 18.dp),
         horizontalArrangement = Arrangement.spacedBy(14.dp)
@@ -1713,6 +1772,7 @@ private fun GlassStatusRow(api: Api, me: Me?, onOpenStatus: () -> Unit, onPostSt
                 Spacer(Modifier.height(4.dp)); Text(person.second.take(10), color = scheme.onBackground, fontSize = 11.sp, maxLines = 1)
             }
         }
+    }
     }
 }
 

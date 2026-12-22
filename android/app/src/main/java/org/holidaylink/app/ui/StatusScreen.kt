@@ -81,6 +81,7 @@ import androidx.compose.runtime.mutableLongStateOf
 import androidx.compose.runtime.mutableStateOf
 import androidx.compose.runtime.remember
 import androidx.compose.runtime.rememberCoroutineScope
+import androidx.compose.runtime.rememberUpdatedState
 import androidx.compose.runtime.setValue
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
@@ -920,33 +921,173 @@ private fun StatusRow(
 	    }
 	}
 
-	/** Plays a voice status stored as a base64 blob on the document. */
+	/** Plays a voice status stored as a base64 blob on the document. Tapping the bar seeks without pausing. */
 	@Composable
-	private fun StatusVoice(blob: String, durationMs: Long) {
-	    var playing by remember { mutableStateOf(false) }
-	    val player = remember { MediaPlayer() }
+	private fun StatusVoice(
+	    blob: String,
+	    durationMs: Long,
+	    onProgress: (Float) -> Unit = {},
+	    onEnded: () -> Unit = {}
+	) {
+	    var playing by remember(blob) { mutableStateOf(false) }
+	    var prepared by remember(blob) { mutableStateOf(false) }
+	    val wantPlay = remember(blob) { booleanArrayOf(false) }
+	    var position by remember(blob) { mutableLongStateOf(0L) }
+	    var total by remember(blob) { mutableLongStateOf(durationMs.coerceAtLeast(0L)) }
+	    val player = remember(blob) { MediaPlayer() }
 	    val context = LocalContext.current
 	    val file = remember(blob) {
 	        val bytes = android.util.Base64.decode(blob, android.util.Base64.DEFAULT)
 	        File(context.cacheDir, "status_${System.currentTimeMillis()}.m4a").apply { writeBytes(bytes) }
 	    }
+	    val progressNow = rememberUpdatedState(onProgress)
+	    val endedNow = rememberUpdatedState(onEnded)
 	    DisposableEffect(player) {
-	        onDispose { player.release(); runCatching { file.delete() } }
-	    }
-	    Row(Modifier.fillMaxWidth(0.7f).height(56.dp).clip(RoundedCornerShape(8.dp)).background(MaterialTheme.colorScheme.surfaceContainerHigh).padding(12.dp), verticalAlignment = Alignment.CenterVertically) {
-	        IconButton(onClick = {
-	            if (playing) player.pause() else {
-	                player.reset()
-	                player.setDataSource(file.absolutePath)
-	                player.prepare()
-	                player.start()
-	            }
-	            playing = !playing
-	        }) {
-	            Icon(if (playing) Icons.Default.Pause else Icons.Default.PlayArrow, null, Modifier.size(26.dp), tint = MaterialTheme.colorScheme.primary)
+	        onDispose {
+	            wantPlay[0] = false
+	            runCatching { player.reset() }
+	            runCatching { player.release() }
+	            runCatching { file.delete() }
 	        }
-	        Spacer(Modifier.width(10.dp))
-	        Text("Voice · ${formatDuration(durationMs)}", style = MaterialTheme.typography.bodyMedium)
+	    }
+	    LaunchedEffect(playing) {
+	        while (playing) {
+	            delay(100)
+	            runCatching {
+	                if (!player.isPlaying) return@runCatching
+	                position = player.currentPosition.toLong()
+	                val d = player.duration.takeIf { it > 0 }?.toLong() ?: total
+	                if (d > 0L) progressNow.value((position.toFloat() / d).coerceIn(0f, 1f))
+	            }
+	        }
+	    }
+	    fun seekToMs(ms: Long) {
+	        val d = total
+	        val target = if (d > 0L) ms.coerceIn(0L, d - 1L) else ms.coerceAtLeast(0L)
+	        position = target
+	        progressNow.value(if (d > 0L) (target.toFloat() / d).coerceIn(0f, 1f) else 0f)
+	        // Seeking never pauses: a playing clip continues from the tapped spot.
+	        if (prepared) runCatching { player.seekTo(target.toInt()) }
+	    }
+	    Row(
+	        Modifier
+	            .fillMaxWidth(0.7f)
+	            .height(56.dp)
+	            .clip(RoundedCornerShape(24.dp))
+	            .background(MaterialTheme.colorScheme.surfaceContainerHigh)
+	            .padding(horizontal = 8.dp, vertical = 6.dp),
+	        verticalAlignment = Alignment.CenterVertically
+	    ) {
+	        IconButton(onClick = {
+	            if (playing) {
+	                wantPlay[0] = false
+	                runCatching { if (prepared && player.isPlaying) player.pause() }
+	                playing = false
+	            } else {
+	                wantPlay[0] = true
+	                runCatching {
+	                    if (!prepared) {
+	                        player.reset()
+	                        player.setAudioAttributes(
+	                            android.media.AudioAttributes.Builder()
+	                                .setUsage(android.media.AudioAttributes.USAGE_MEDIA)
+	                                .setContentType(android.media.AudioAttributes.CONTENT_TYPE_SPEECH)
+	                                .build()
+	                        )
+	                        player.setDataSource(file.absolutePath)
+	                        player.setOnPreparedListener { mp ->
+	                            prepared = true
+	                            val d = runCatching { mp.duration }.getOrDefault(0)
+	                            if (d > 0) total = d.toLong()
+	                            if (wantPlay[0]) {
+	                                if (position > 0L) runCatching { mp.seekTo(position.toInt()) }
+	                                runCatching { mp.start() }
+	                                playing = true
+	                            } else {
+	                                playing = false
+	                            }
+	                        }
+	                        player.setOnCompletionListener { mp ->
+	                            wantPlay[0] = false
+	                            playing = false
+	                            position = 0L
+	                            runCatching { mp.seekTo(0) }
+	                            progressNow.value(0f)
+	                            endedNow.value()
+	                        }
+	                        player.setOnErrorListener { _, _, _ ->
+	                            wantPlay[0] = false
+	                            playing = false
+	                            prepared = false
+	                            true
+	                        }
+	                        player.prepareAsync()
+	                        playing = true
+	                    } else {
+	                        val d = player.duration.takeIf { it > 0 }?.toLong() ?: total
+	                        if (position <= 0L || (d > 0L && position >= d)) {
+	                            runCatching { player.seekTo(0) }
+	                            position = 0L
+	                        } else {
+	                            runCatching { player.seekTo(position.toInt()) }
+	                        }
+	                        player.start()
+	                        playing = true
+	                    }
+	                }.onFailure {
+	                    wantPlay[0] = false
+	                    prepared = false
+	                    playing = false
+	                }
+	            }
+	        }) {
+	            Icon(
+	                if (playing) Icons.Default.Pause else Icons.Default.PlayArrow,
+	                if (playing) "Pause" else "Play voice status",
+	                Modifier.size(26.dp),
+	                tint = MaterialTheme.colorScheme.primary
+	            )
+	        }
+	        Spacer(Modifier.width(8.dp))
+	        Column(Modifier.weight(1f)) {
+	            Text(
+	                if (playing) "Voice · ${formatDuration(position)} / ${formatDuration(total)}" else "Voice · ${formatDuration(total)}",
+	                style = MaterialTheme.typography.bodyMedium,
+	                color = MaterialTheme.colorScheme.onSurface,
+	                maxLines = 1
+	            )
+	            Spacer(Modifier.height(6.dp))
+	            Box(
+	                Modifier
+	                    .fillMaxWidth()
+	                    .height(16.dp)
+	                    .pointerInput(blob) {
+	                        detectTapGestures { offset ->
+	                            val d = total
+	                            if (d > 0L) seekToMs(((offset.x / size.width.toFloat()).coerceIn(0f, 1f) * d).toLong())
+	                        }
+	                    },
+	                contentAlignment = Alignment.Center
+	            ) {
+	                Box(
+	                    Modifier
+	                        .fillMaxWidth()
+	                        .height(3.dp)
+	                        .clip(RoundedCornerShape(2.dp))
+	                        .background(MaterialTheme.colorScheme.onSurfaceVariant.copy(alpha = 0.25f))
+	                ) {
+	                    val frac = if (total > 0L) (position.toFloat() / total).coerceIn(0f, 1f) else 0f
+	                    if (frac > 0f) {
+	                        Box(
+	                            Modifier
+	                                .fillMaxWidth(frac)
+	                                .fillMaxHeight()
+	                                .background(MaterialTheme.colorScheme.primary)
+	                        )
+	                    }
+	                }
+	            }
+	        }
 	    }
 	}
 
@@ -1542,6 +1683,10 @@ private fun StatusViewer(
                 val duration = player.duration
                 if (duration > 0) progress = (player.currentPosition.toFloat() / duration).coerceIn(0f, 1f)
             }
+        } else if (current.kind == "voice" && current.audioBlob != null) {
+            // Voice status progress follows the clip itself; it waits for the listener and
+            // advances when playback finishes, instead of skipping after five seconds.
+            return@LaunchedEffect
         } else {
             while (progress < 1f) {
                 kotlinx.coroutines.delay(80)
@@ -1596,10 +1741,6 @@ private fun StatusViewer(
                             Icon(Icons.Default.FileDownload, null, Modifier.size(32.dp), tint = Color.White)
                         }
                     }
-                }
-            } else if (current.kind == "voice" && current.audioBlob != null) {
-                Box(Modifier.fillMaxSize(), contentAlignment = Alignment.Center) {
-                    StatusVoice(current.audioBlob, current.durationMs)
                 }
             } else if (!current.mediaUrl.isNullOrBlank()) {
                 RemoteImage(url = current.mediaUrl, modifier = Modifier.fillMaxSize())
@@ -1684,6 +1825,22 @@ private fun StatusViewer(
                         )
                     }
             )
+
+            // Voice statuses are drawn above the tap layer so the play button and seek bar
+            // receive taps instead of the overlay underneath.
+            val voiceBlob = current.audioBlob
+            if (current.kind == "voice" && voiceBlob != null) {
+                Box(Modifier.fillMaxSize(), contentAlignment = Alignment.Center) {
+                    key(current.id) {
+                        StatusVoice(
+                            blob = voiceBlob,
+                            durationMs = current.durationMs,
+                            onProgress = { fraction -> progress = fraction },
+                            onEnded = { stepForward() }
+                        )
+                    }
+                }
+            }
 
             Column(Modifier.fillMaxSize()) {
                 Row(

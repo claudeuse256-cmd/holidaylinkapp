@@ -66,6 +66,7 @@ import androidx.compose.ui.unit.sp
 import kotlinx.coroutines.launch
 import kotlinx.coroutines.tasks.await
 import org.holidaylink.app.data.AppSettings
+import org.holidaylink.app.data.UserProfileCache
 import org.holidaylink.app.net.Api
 import org.holidaylink.app.net.ApiException
 import org.holidaylink.app.net.safeTimestamp
@@ -94,22 +95,23 @@ fun UserProfileScreen(
     val scope = rememberCoroutineScope()
     val snackbar = remember { SnackbarHostState() }
 
-    // What the list already knows is shown immediately; the full profile is fetched behind it.
-    // Waiting for the network with a blank skeleton made every profile feel slow to open.
+    // What the phone already remembers (last visit's full profile, or the list entry) is shown
+    // immediately; the network copy is refreshed behind it, so nothing waits with a skeleton.
     var profile by remember(user.id) {
         mutableStateOf<Profile?>(
-            user.displayName.takeIf { it.isNotBlank() }?.let {
-                Profile(
-                    id = user.id,
-                    displayName = it,
-                    username = user.username.takeIf { u -> u.isNotBlank() },
-                    avatarUrl = user.avatarUrl,
-                    about = user.about,
-                    phone = null,
-                    online = user.online,
-                    lastSeen = user.lastSeen
-                )
-            }
+            UserProfileCache.load(user.id)
+                ?: user.displayName.takeIf { it.isNotBlank() }?.let {
+                    Profile(
+                        id = user.id,
+                        displayName = it,
+                        username = user.username.takeIf { u -> u.isNotBlank() },
+                        avatarUrl = user.avatarUrl,
+                        about = user.about,
+                        phone = null,
+                        online = user.online,
+                        lastSeen = user.lastSeen
+                    )
+                }
         )
     }
     var loading by remember(user.id) { mutableStateOf(profile == null) }
@@ -124,7 +126,10 @@ fun UserProfileScreen(
         try {
             val me = FirebaseBackend.uid.orEmpty()
             val snap = FirebaseBackend.db.collection("users").document(user.id).get().await()
-            if (!snap.exists()) throw ApiException("That profile no longer exists.")
+            if (!snap.exists()) {
+                UserProfileCache.remove(user.id)
+                throw ApiException("That profile no longer exists.")
+            }
             val myBlocked = runCatching {
                 @Suppress("UNCHECKED_CAST")
                 (FirebaseBackend.db.collection("users").document(me).get().await().get("blocked") as? List<String>).orEmpty()
@@ -139,7 +144,7 @@ fun UserProfileScreen(
             val showPhoto = org.holidaylink.app.net.PrivacyGate.canSee(theirData, user.id, "profilePhoto")
             val showAbout = org.holidaylink.app.net.PrivacyGate.canSee(theirData, user.id, "about")
             val showPhone = org.holidaylink.app.net.PrivacyGate.canSeePhone(theirData, user.id)
-            profile = Profile(
+            val fresh = Profile(
                 id = user.id,
                 displayName = snap.getString("name")?.takeIf { it.isNotBlank() } ?: "HolidayLink user",
                 username = snap.getString("username"),
@@ -150,6 +155,14 @@ fun UserProfileScreen(
                 lastSeen = if (showSeen) snap.safeTimestamp("lastSeen")?.toDate()?.toInstant()?.toString() else null,
                 isBlocked = myBlocked.contains(user.id) || AppSettings.isUserBlocked(user.id),
                 blockedByThem = theirBlocked.contains(me)
+            )
+            profile = fresh
+            UserProfileCache.save(user.id, fresh)
+            // The banner address is stored with the profile so the next visit draws it at once.
+            val bannerUrl = snap.getString("bannerUrl").orEmpty()
+            BannerCache.remember(
+                user.id,
+                if (fresh.blockedByThem || !bannerUrl.startsWith("https://", ignoreCase = true)) "" else bannerUrl
             )
             error = ""
         } catch (e: Exception) {
@@ -178,6 +191,7 @@ fun UserProfileScreen(
         if (block) ref.update("blocked", com.google.firebase.firestore.FieldValue.arrayUnion(user.id)).await()
         else ref.update("blocked", com.google.firebase.firestore.FieldValue.arrayRemove(user.id)).await()
         AppSettings.setUserBlocked(user.id, block)
+        UserProfileCache.updateFlags(user.id, block, profile?.blockedByThem == true)
     }
 
     suspend fun directChatId(peerId: String): String? = runCatching {

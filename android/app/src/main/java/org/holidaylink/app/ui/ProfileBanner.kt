@@ -137,11 +137,18 @@ private fun liveSource(url: String): String? {
 
 /** Banner pictures are saved in the app's files after the first download, so they open instantly and offline. */
 private object BannerDisk {
+    // Recently shown banners stay in memory too, so reopening a profile paints the picture on
+    // the very first frame instead of waiting for the file to be decoded again.
+    private val memory = android.util.LruCache<String, ImageBitmap>(8)
+
+    fun cached(url: String): ImageBitmap? = memory.get(url)
+
     suspend fun load(context: Context, url: String): ImageBitmap? = withContext(Dispatchers.IO) {
+        memory.get(url)?.let { return@withContext it }
         val dir = File(context.filesDir, "banners").apply { mkdirs() }
         val file = File(dir, Integer.toHexString(url.hashCode()) + ".img")
         if (file.exists() && file.length() > 0) {
-            BitmapFactory.decodeFile(file.absolutePath)?.asImageBitmap()?.let { return@withContext it }
+            BitmapFactory.decodeFile(file.absolutePath)?.asImageBitmap()?.also { memory.put(url, it) }?.let { return@withContext it }
         }
         val saved = runCatching {
             val connection = URL(url).openConnection().apply { connectTimeout = 8_000; readTimeout = 15_000 }
@@ -151,14 +158,17 @@ private object BannerDisk {
             file.delete()
             return@withContext null
         }
-        BitmapFactory.decodeFile(file.absolutePath)?.asImageBitmap()
+        BitmapFactory.decodeFile(file.absolutePath)?.asImageBitmap()?.also { memory.put(url, it) }
     }
 }
 
 @Composable
 private fun BannerImage(url: String, modifier: Modifier) {
     val context = LocalContext.current
-    val bitmap by produceState<ImageBitmap?>(initialValue = LinkPreviews.cachedImage(url), url) {
+    val bitmap by produceState<ImageBitmap?>(
+        initialValue = LinkPreviews.cachedImage(url) ?: BannerDisk.cached(url),
+        url
+    ) {
         if (value == null) value = BannerDisk.load(context, url)
     }
     bitmap?.let { Image(bitmap = it, contentDescription = "Profile banner", contentScale = ContentScale.Crop, modifier = modifier) }

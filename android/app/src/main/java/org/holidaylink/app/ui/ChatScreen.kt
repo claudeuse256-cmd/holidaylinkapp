@@ -2550,31 +2550,137 @@ private fun VoicePlayer(filePath: String? = null, streamUrl: String? = null, nam
     var duration by remember(key) { mutableIntStateOf(0) }
     var position by remember(key) { mutableIntStateOf(0) }
     var failed by remember(key) { mutableStateOf(false) }
+    var prepared by remember(key) { mutableStateOf(false) }
     val player = remember(key) { android.media.MediaPlayer() }
-    fun abandonFocus() {
-        val am = ctx.getSystemService(Context.AUDIO_SERVICE) as? android.media.AudioManager ?: return
-        if (android.os.Build.VERSION.SDK_INT >= android.os.Build.VERSION_CODES.O) { @Suppress("DEPRECATION") am.abandonAudioFocus(null) } else { @Suppress("DEPRECATION") am.abandonAudioFocus(null) }
+    val wantPlay = remember(key) { java.util.concurrent.atomic.AtomicBoolean(false) }
+    val attributes = remember {
+        android.media.AudioAttributes.Builder()
+            .setUsage(android.media.AudioAttributes.USAGE_MEDIA)
+            .setContentType(android.media.AudioAttributes.CONTENT_TYPE_SPEECH)
+            .build()
     }
-    fun requestFocus() {
-        val am = ctx.getSystemService(Context.AUDIO_SERVICE) as? android.media.AudioManager ?: return
-        if (android.os.Build.VERSION.SDK_INT >= android.os.Build.VERSION_CODES.O) {
-            val req = android.media.AudioFocusRequest.Builder(android.media.AudioManager.AUDIOFOCUS_GAIN_TRANSIENT)
-                .setAudioAttributes(android.media.AudioAttributes.Builder().setUsage(android.media.AudioAttributes.USAGE_MEDIA).setContentType(android.media.AudioAttributes.CONTENT_TYPE_SPEECH).build())
-                .setOnAudioFocusChangeListener { focus -> if (focus <= 0) runCatching { if (player.isPlaying) { player.pause(); playing = false } } }
-                .build()
-            am.requestAudioFocus(req)
-        } else {
-            @Suppress("DEPRECATION")
-            am.requestAudioFocus({ focus -> if (focus <= 0) runCatching { if (player.isPlaying) { player.pause(); playing = false } } }, android.media.AudioManager.STREAM_MUSIC, android.media.AudioManager.AUDIOFOCUS_GAIN_TRANSIENT)
+    val audioManager = remember(ctx) { ctx.getSystemService(Context.AUDIO_SERVICE) as? android.media.AudioManager }
+    val focusListener = remember(key) {
+        android.media.AudioManager.OnAudioFocusChangeListener { focus ->
+            if (focus <= 0) {
+                wantPlay.set(false)
+                runCatching { if (prepared && player.isPlaying) player.pause() }
+                playing = false
+            }
         }
     }
-    DisposableEffect(key) { onDispose { runCatching { player.reset(); player.release() }; abandonFocus() } }
-    LaunchedEffect(playing) {
+    // One focus request for the life of this note; a fresh one per play left old listeners
+    // pausing the shared player when focus moved.
+    val focusRequest = remember(key) {
+        android.media.AudioFocusRequest.Builder(android.media.AudioManager.AUDIOFOCUS_GAIN_TRANSIENT)
+            .setAudioAttributes(attributes)
+            .setOnAudioFocusChangeListener(focusListener)
+            .build()
+    }
+    fun requestFocus() { runCatching { audioManager?.requestAudioFocus(focusRequest) } }
+    fun abandonFocus() { runCatching { audioManager?.abandonAudioFocusRequest(focusRequest) } }
+
+    fun stop() {
+        wantPlay.set(false)
+        runCatching { if (prepared && player.isPlaying) player.pause() }
+        playing = false
+        abandonFocus()
+    }
+
+    fun play() {
+        failed = false
+        requestFocus()
+        wantPlay.set(true)
+        playing = true
+        runCatching {
+            if (!prepared) {
+                player.reset()
+                player.setAudioAttributes(attributes)
+                when {
+                    filePath != null -> player.setDataSource(filePath)
+                    streamUrl != null -> player.setDataSource(streamUrl)
+                    else -> error("no audio source")
+                }
+                player.setOnPreparedListener { mp ->
+                    prepared = true
+                    val d = runCatching { mp.duration }.getOrDefault(0)
+                    if (d > 0) duration = d
+                    if (wantPlay.get()) {
+                        if (position > 0) runCatching { mp.seekTo(position) }
+                        runCatching { mp.start() }
+                    } else {
+                        playing = false
+                    }
+                }
+                player.setOnCompletionListener { mp ->
+                    wantPlay.set(false)
+                    playing = false
+                    position = 0
+                    progress = 0f
+                    runCatching { mp.seekTo(0) }
+                    abandonFocus()
+                }
+                player.setOnErrorListener { _, _, _ ->
+                    wantPlay.set(false)
+                    prepared = false
+                    playing = false
+                    failed = true
+                    abandonFocus()
+                    true
+                }
+                player.prepareAsync()
+            } else {
+                val pos = position
+                val d = duration
+                if (pos <= 0 || (d > 0 && pos >= d)) {
+                    runCatching { player.seekTo(0) }
+                    position = 0
+                } else {
+                    runCatching { player.seekTo(pos) }
+                }
+                player.start()
+            }
+        }.onFailure {
+            wantPlay.set(false)
+            prepared = false
+            playing = false
+            failed = true
+            abandonFocus()
+        }
+    }
+
+    // Tapping the waveform only moves the playhead; playback keeps going (or starts from the
+    // tapped spot when it was paused).
+    fun seekToMs(ms: Int) {
+        val d = duration
+        val target = if (d > 0) ms.coerceIn(0, d - 1) else ms.coerceAtLeast(0)
+        position = target
+        progress = if (d > 0) (target.toFloat() / d).coerceIn(0f, 1f) else 0f
+        if (prepared) runCatching { player.seekTo(target) }
+    }
+
+    DisposableEffect(key) {
+        onDispose {
+            wantPlay.set(false)
+            runCatching { if (prepared && player.isPlaying) player.pause() }
+            runCatching { player.reset() }
+            runCatching { player.release() }
+            abandonFocus()
+        }
+    }
+    LaunchedEffect(playing, key) {
         while (playing) {
-            delay(120)
+            delay(100)
             runCatching {
-                if (player.isPlaying) { position = player.currentPosition; val d = player.duration.coerceAtLeast(1); duration = d; progress = position.toFloat() / d }
-                else if (position >= duration && duration > 0) { playing = false; position = 0; progress = 0f; abandonFocus() }
+                if (prepared && player.isPlaying) {
+                    val pos = player.currentPosition
+                    position = pos
+                    val d = player.duration
+                    if (d > 0) {
+                        duration = d
+                        progress = (pos.toFloat() / d).coerceIn(0f, 1f)
+                    }
+                }
             }
         }
     }
@@ -2585,29 +2691,18 @@ private fun VoicePlayer(filePath: String? = null, streamUrl: String? = null, nam
         if (parsed.isNotEmpty()) parsed else List(32) { 10 }
     }
     Row(Modifier.fillMaxWidth().clip(RoundedCornerShape(12.dp)).padding(horizontal = 10.dp, vertical = 8.dp), verticalAlignment = Alignment.CenterVertically) {
-        IconButton(onClick = {
-            failed = false
-            runCatching {
-                if (playing) { player.pause(); playing = false; abandonFocus() }
-                else {
-                    if (position <= 0 || duration <= 0) {
-                        player.reset()
-                        player.setAudioAttributes(android.media.AudioAttributes.Builder().setUsage(android.media.AudioAttributes.USAGE_MEDIA).setContentType(android.media.AudioAttributes.CONTENT_TYPE_SPEECH).build())
-                        when { filePath != null -> player.setDataSource(filePath); streamUrl != null -> player.setDataSource(streamUrl); else -> throw IllegalStateException("no audio source") }
-                        player.prepare(); duration = player.duration
-                    }
-                    requestFocus(); player.start(); playing = true
-                }
-            }.onFailure { failed = true; abandonFocus() }
-        }) { Icon(if (playing) Icons.Default.Pause else Icons.Default.PlayArrow, if (playing) "Pause" else "Play", tint = MaterialTheme.colorScheme.primary) }
+        IconButton(onClick = { if (playing) stop() else play() }) {
+            Icon(if (playing) Icons.Default.Pause else Icons.Default.PlayArrow, if (playing) "Pause" else "Play", tint = MaterialTheme.colorScheme.primary)
+        }
         Column(Modifier.weight(1f)) {
             Text(name, style = MaterialTheme.typography.bodySmall, maxLines = 1, overflow = TextOverflow.Ellipsis)
             if (failed) Text("Couldn't play this note.", style = MaterialTheme.typography.labelSmall, color = MaterialTheme.colorScheme.error)
-            Box(Modifier.fillMaxWidth().height(28.dp).pointerInput(duration, bars.size) {
+            Box(Modifier.fillMaxWidth().height(28.dp).pointerInput(key) {
                 detectTapGestures { offset ->
-                    val d = duration.takeIf { it > 0 } ?: return@detectTapGestures
+                    val d = duration
+                    if (d <= 0) return@detectTapGestures
                     val frac = (offset.x / size.width.toFloat()).coerceIn(0f, 1f)
-                    runCatching { player.seekTo((frac * d).toInt()); position = player.currentPosition; progress = frac }
+                    seekToMs((frac * d).toInt())
                 }
             }) {
                 Row(Modifier.fillMaxSize(), verticalAlignment = Alignment.CenterVertically, horizontalArrangement = Arrangement.spacedBy(2.dp)) {
@@ -3227,11 +3322,11 @@ private fun RecordButton(
                         down.consume()
                         if (lockedState.value) {
                             // Locked hands-free: the enlarged button is now Send.
-                            haptics.confirm()
+                            haptics.recordLock()
                             lockedSendState.value()
                             return@awaitEachGesture
                         }
-                        haptics.longPress()
+                        haptics.recordStart()
                         pressStartState.value()
                         val start = down.position
                         // The button springs 48dp -> 64dp on press, growing left and up from a
@@ -3258,7 +3353,7 @@ private fun RecordButton(
                                 lockDragState.value((-dy / lockPx).coerceIn(0f, 1f))
                                 if (slide >= 1f) {
                                     cancelled = true
-                                    haptics.longPress()
+                                    haptics.recordCancel()
                                     dragState.value(0f)
                                     lockDragState.value(0f)
                                     slideCancelState.value()
@@ -3266,7 +3361,7 @@ private fun RecordButton(
                                     lockedNow = true
                                     dragState.value(0f)
                                     lockDragState.value(0f)
-                                    haptics.confirm()
+                                    haptics.recordLock()
                                     slideLockState.value()
                                 }
                             }
@@ -3275,11 +3370,11 @@ private fun RecordButton(
                         if (!lockedNow && !cancelled) {
                             if (slide >= 0.55f) {
                                 // Released while the cancel hint was mostly faded: Telegram cancels.
-                                haptics.longPress()
+                                haptics.recordCancel()
                                 dragState.value(0f)
                                 slideCancelState.value()
                             } else {
-                                haptics.confirm()
+                                haptics.recordLock()
                                 dragState.value(0f)
                                 releaseState.value()
                             }
