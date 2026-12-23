@@ -806,7 +806,7 @@ export function mountMonetise(app, { db, guard, admin, normalizePhone }) {
         if (s.docs) s.docs.forEach((d) => { if (d.exists) found.set(d.id, d); });
         else if (s.exists) found.set(s.id, s);
       }
-      if (found.size < 5 && q.length >= 2) {
+      if (found.size < 5 && q.length >= 3) {
         const needle = q.replace(/^@/, '').toLowerCase();
         const digits = needle.replace(/[^\d]/g, '');
         const page = await users().limit(600).get().catch(() => null);
@@ -855,7 +855,7 @@ export function mountMonetise(app, { db, guard, admin, normalizePhone }) {
 
   // ---------------------------------------------------------------- admin: fees / payments ledger
   app.get('/admin/monetise/payments', guard, wrap(async (req, res) => {
-    const snap = await payments().orderBy('createdAt', 'desc').limit(500).get();
+    const snap = await payments().orderBy('createdAt', 'desc').limit(200).get();
     const all = snap.docs.map((d) => {
       const p = d.data() || {};
       return {
@@ -906,7 +906,7 @@ export function mountMonetise(app, { db, guard, admin, normalizePhone }) {
     if (fromMs) items = items.filter((p) => (Date.parse(p.createdAt || '') || 0) >= fromMs);
     if (toMs) items = items.filter((p) => (Date.parse(p.createdAt || '') || 0) <= toMs);
 
-    res.json({ items: items.slice(0, 300), totals, currency: 'UGX', limited: snap.docs.size >= 500, scanned: snap.docs.size });
+    res.json({ items: items.slice(0, 200), totals, currency: 'UGX', limited: snap.docs.size >= 200, scanned: snap.docs.size });
   }));
 
   app.post('/admin/monetise/payments/action', guard, wrap(async (req, res) => {
