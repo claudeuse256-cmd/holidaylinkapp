@@ -111,6 +111,7 @@ fun SubscriptionScreen(onBack: () -> Unit, initialPhone: String = "") {
     var phone by remember { mutableStateOf(initialPhone) }
     LaunchedEffect(initialPhone) { if (phone.isBlank() && initialPhone.isNotBlank()) phone = initialPhone }
     var paymentExpanded by remember { mutableStateOf(false) }
+    var plansExpanded by remember { mutableStateOf(false) }
     var busy by remember { mutableStateOf(false) }
     var refreshing by remember { mutableStateOf(false) }
     var error by remember { mutableStateOf("") }
@@ -120,7 +121,10 @@ fun SubscriptionScreen(onBack: () -> Unit, initialPhone: String = "") {
 
     LaunchedEffect(plans) {
         if (plans.isNotEmpty() && plans.none { it.id == selectedId }) {
-            selectedId = (plans.filter { !it.lifetime }.maxByOrNull { it.discount } ?: plans.first()).id
+            val monthly = plans.firstOrNull {
+                !it.lifetime && (it.days in 28..31 || it.label.contains("month", ignoreCase = true))
+            }
+            selectedId = (monthly ?: plans.filter { !it.lifetime }.maxByOrNull { it.discount } ?: plans.first()).id
         }
     }
 
@@ -425,28 +429,113 @@ fun SubscriptionScreen(onBack: () -> Unit, initialPhone: String = "") {
                                 )
                             }
                         } else {
+                            val shownPlan = selectedPlan
+                            val plansOpen = plansExpanded || shownPlan == null
                             Column(
                                 Modifier
                                     .fillMaxWidth()
                                     .clip(RoundedCornerShape(20.dp))
                                     .background(scheme.surfaceContainerHigh)
                             ) {
-                                plans.forEachIndexed { index, plan ->
-                                    PlanOptionRow(
-                                        plan = plan,
-                                        selected = plan.id == selectedId,
-                                        accent = scheme.primary,
-                                        onAccent = iconTint,
-                                        onClick = { selectedId = plan.id; error = "" }
-                                    )
-                                    if (index != plans.lastIndex) {
-                                        Box(
-                                            Modifier
-                                                .fillMaxWidth()
-                                                .padding(start = 56.dp, end = 16.dp)
-                                                .height(1.dp)
-                                                .background(scheme.outlineVariant.copy(alpha = 0.55f))
+                                Row(
+                                    Modifier
+                                        .fillMaxWidth()
+                                        .clickable { plansExpanded = !plansExpanded }
+                                        .padding(horizontal = 16.dp, vertical = 14.dp),
+                                    verticalAlignment = Alignment.CenterVertically
+                                ) {
+                                    Box(
+                                        Modifier
+                                            .size(24.dp)
+                                            .clip(CircleShape)
+                                            .background(if (shownPlan != null) scheme.primary else Color.Transparent)
+                                            .border(2.dp, if (shownPlan != null) scheme.primary else scheme.outline, CircleShape),
+                                        contentAlignment = Alignment.Center
+                                    ) {
+                                        if (shownPlan != null) {
+                                            Icon(Icons.Default.Check, null, tint = iconTint, modifier = Modifier.size(15.dp))
+                                        }
+                                    }
+                                    Spacer(Modifier.width(14.dp))
+                                    Column(Modifier.weight(1f)) {
+                                        Row(verticalAlignment = Alignment.CenterVertically) {
+                                            Text(
+                                                shownPlan?.label ?: "Choose a plan",
+                                                color = scheme.onSurface,
+                                                fontWeight = FontWeight.Bold,
+                                                fontSize = 18.sp
+                                            )
+                                            if (shownPlan != null && shownPlan.discount > 0) {
+                                                Spacer(Modifier.width(8.dp))
+                                                Text(
+                                                    "-${shownPlan.discount}%",
+                                                    color = iconTint,
+                                                    fontWeight = FontWeight.Bold,
+                                                    fontSize = 11.sp,
+                                                    modifier = Modifier
+                                                        .clip(RoundedCornerShape(6.dp))
+                                                        .background(scheme.primary)
+                                                        .padding(horizontal = 6.dp, vertical = 2.dp)
+                                                )
+                                            }
+                                        }
+                                        Spacer(Modifier.height(3.dp))
+                                        Text(
+                                            when {
+                                                shownPlan == null -> "Tap to see available plans"
+                                                shownPlan.lifetime -> ugx(shownPlan.price) + " \u00b7 One time"
+                                                else -> ugx(shownPlan.price) + planPeriodShort(shownPlan) +
+                                                    (planMonthly(shownPlan)?.let { " \u00b7 ${ugx(it)}/month" } ?: "")
+                                            },
+                                            color = scheme.onSurfaceVariant,
+                                            fontSize = 13.sp,
+                                            maxLines = 1
                                         )
+                                    }
+                                    Spacer(Modifier.width(10.dp))
+                                    Text(
+                                        if (plansOpen) "Hide" else "Change",
+                                        color = scheme.primary,
+                                        fontWeight = FontWeight.SemiBold,
+                                        fontSize = 12.sp
+                                    )
+                                    Spacer(Modifier.width(4.dp))
+                                    Icon(
+                                        if (plansOpen) Icons.Default.KeyboardArrowUp else Icons.Default.KeyboardArrowDown,
+                                        if (plansOpen) "Collapse plans" else "Expand plans",
+                                        tint = scheme.onSurfaceVariant,
+                                        modifier = Modifier.size(20.dp)
+                                    )
+                                }
+                                if (plansOpen) {
+                                    Box(
+                                        Modifier
+                                            .fillMaxWidth()
+                                            .padding(start = 54.dp, end = 16.dp)
+                                            .height(1.dp)
+                                            .background(scheme.outlineVariant.copy(alpha = 0.55f))
+                                    )
+                                    plans.forEachIndexed { index, plan ->
+                                        PlanOptionRow(
+                                            plan = plan,
+                                            selected = plan.id == selectedId,
+                                            accent = scheme.primary,
+                                            onAccent = iconTint,
+                                            onClick = {
+                                                selectedId = plan.id
+                                                error = ""
+                                                plansExpanded = false
+                                            }
+                                        )
+                                        if (index != plans.lastIndex) {
+                                            Box(
+                                                Modifier
+                                                    .fillMaxWidth()
+                                                    .padding(start = 56.dp, end = 16.dp)
+                                                    .height(1.dp)
+                                                    .background(scheme.outlineVariant.copy(alpha = 0.55f))
+                                            )
+                                        }
                                     }
                                 }
                             }

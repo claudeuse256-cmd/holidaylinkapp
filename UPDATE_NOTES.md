@@ -4,6 +4,7 @@
 - Photo and video status editor now has a visible "@ Mention" button. Mentions stay hidden on the status itself and are delivered privately as a tappable card in the mentioned person's or group's chat.
 - New status reshare: tap Share on any status to reshare it to your status for 24 hours with a "Reshared from ..." label, send it in a chat, or share outside HolidayLink. Tap the label to open the original while it is still live.
 - Fixed cut-off controls in status: the reply bar, owner Seen-by pill, viewers sheet and share sheet now stay clear of the navigation bar and keyboard.
+- Premium page plans now open as one compact summary row with the Monthly plan selected by default; tap Change to expand all plans, and picking one folds the list back.
 - Premium page payment details are now a compact expandable "Mobile money" row and open automatically when the number is missing.
 - Premium status rings now show read state: vivid gradient while there are new updates, muted gradient with a check badge once all are seen.
 - Website downloads now include the release picked by the admin from the HolidayLink server alongside GitHub builds, marked Admin pick.
