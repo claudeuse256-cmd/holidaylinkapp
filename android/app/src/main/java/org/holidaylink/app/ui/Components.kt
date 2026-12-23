@@ -331,7 +331,7 @@ private class GifMovieView(context: Context) : android.view.View(context) {
         canvas.save()
         canvas.translate((width - mw * scale) / 2f, (height - mh * scale) / 2f)
         canvas.scale(scale, scale)
-        m.draw(canvas)
+        m.draw(canvas, 0f, 0f)
         canvas.restore()
         if (duration > 0) postInvalidateOnAnimation()
     }
