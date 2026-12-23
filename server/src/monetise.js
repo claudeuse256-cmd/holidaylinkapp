@@ -762,17 +762,39 @@ export function mountMonetise(app, { db, guard, admin, normalizePhone }) {
   }));
 
   // ---------------------------------------------------------------- admin: accounts (access overrides)
+  const seenMs = (v) => {
+    if (!v) return 0;
+    if (typeof v.toMillis === 'function') return v.toMillis();
+    if (typeof v === 'number') return v;
+    const t = Date.parse(String(v));
+    return Number.isFinite(t) ? t : 0;
+  };
   app.get('/admin/monetise/users', guard, wrap(async (req, res) => {
     const q = String(req.query.q || '').trim().slice(0, 80);
     const found = new Map();
+    const add = (d) => { if (d && d.exists && !found.has(d.id)) found.set(d.id, d); };
     if (!q) {
-      const s = await users().orderBy('lastSeen', 'desc').limit(30).get();
-      s.docs.forEach((d) => found.set(d.id, d));
+      // Firestore sorts strings above timestamps, so a bare orderBy('lastSeen', 'desc')
+      // lets legacy docs with string/odd lastSeen values crowd out real accounts.
+      const cut = admin.firestore.Timestamp.fromMillis(Date.now() - 90 * DAY);
+      const recent = await users().where('lastSeen', '>=', cut).limit(150).get().catch(() => null);
+      (recent ? recent.docs : []).forEach(add);
+      if (found.size < 10) {
+        const page = await users().limit(600).get().catch(() => null);
+        (page ? page.docs : [])
+          .map((d) => ({ d, t: seenMs(d.get('lastSeen')) }))
+          .sort((a, b) => b.t - a.t)
+          .slice(0, 100)
+          .forEach((x) => add(x.d));
+      }
     } else {
       const username = q.replace(/^@/, '').toLowerCase();
       const tasks = [];
       if (/^[+\d][\d\s\-()+]{5,}$/.test(q)) tasks.push(users().where('phone', '==', normPhone(q)).limit(5).get());
-      tasks.push(users().where('username', '==', username).limit(5).get());
+      if (username) {
+        tasks.push(users().where('username', '==', username).limit(5).get());
+        tasks.push(users().where('username', '>=', username).where('username', '<=', username + '\uf8ff').limit(10).get());
+      }
       const pref = q.replace(/^@/, '');
       for (const p of new Set([pref, pref.charAt(0).toUpperCase() + pref.slice(1)])) {
         if (p) tasks.push(users().where('name', '>=', p).where('name', '<=', p + '\uf8ff').limit(10).get());
@@ -784,19 +806,34 @@ export function mountMonetise(app, { db, guard, admin, normalizePhone }) {
         if (s.docs) s.docs.forEach((d) => { if (d.exists) found.set(d.id, d); });
         else if (s.exists) found.set(s.id, s);
       }
+      if (found.size < 5 && q.length >= 2) {
+        const needle = q.replace(/^@/, '').toLowerCase();
+        const digits = needle.replace(/[^\d]/g, '');
+        const page = await users().limit(600).get().catch(() => null);
+        (page ? page.docs : []).forEach((d) => {
+          const u = d.data() || {};
+          const phone = String(u.phone || '').replace(/[^\d]/g, '');
+          if (String(u.name || '').toLowerCase().includes(needle)
+            || String(u.username || '').toLowerCase().includes(needle)
+            || (digits.length >= 3 && phone.includes(digits))) add(d);
+        });
+      }
     }
     const now = Date.now();
-    const items = [...found.values()].slice(0, 30).map((d) => {
+    const docs = [...found.values()]
+      .sort((a, b) => seenMs(b.data()?.lastSeen) - seenMs(a.data()?.lastSeen))
+      .slice(0, 150);
+    const items = docs.map((d) => {
       const u = d.data() || {};
       const a = accessState(u, now), p = premiumState(u, now);
       return {
         uid: d.id, name: String(u.name || ''), username: String(u.username || ''), phone: String(u.phone || ''),
-        photo: String(u.profilePic || ''), lastSeen: u.lastSeen?.toMillis?.() || 0,
+        photo: String(u.profilePic || ''), lastSeen: seenMs(u.lastSeen),
         access: { hasAccess: a.hasAccess, granted: a.granted, oneTime: a.oneTime, until: a.until },
         premium: { active: p.active, until: p.until, lifetime: p.lifetime, developer: p.developer, nameEffect: p.nameEffect, statusRing: p.statusRing, giftFrom: p.giftFrom },
       };
     });
-    res.json({ items });
+    res.json({ items, count: items.length });
   }));
 
   app.post('/admin/monetise/users/access', guard, wrap(async (req, res) => {
