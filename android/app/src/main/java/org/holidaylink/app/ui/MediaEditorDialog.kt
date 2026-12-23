@@ -126,11 +126,16 @@ fun MediaEditorDialog(
         trimEndMs: Long,
         cropRect: CropRect,
         overlays: List<PlacedOverlay>,
-        strokes: List<List<Pair<Float, Float>>>
+        strokes: List<List<Pair<Float, Float>>>,
+        mentionedUserIds: Map<String, String>,
+        mentionedGroupIds: Map<String, String>
     ) -> Unit
 ) {
     val scheme = MaterialTheme.colorScheme
     var caption by remember { mutableStateOf("") }
+    var selectedMentions by remember { mutableStateOf<List<StatusMentionTarget>>(emptyList()) }
+    var mentionPicker by remember { mutableStateOf(false) }
+    val mentionTargets = if (statusMode) rememberStatusMentionTargets() else emptyList()
     var rotation by remember { mutableIntStateOf(0) }
     var trimStart by remember { mutableLongStateOf(0L) }
     var trimEnd by remember { mutableLongStateOf(0L) }
@@ -317,7 +322,9 @@ fun MediaEditorDialog(
                                 strokes.mapIndexed { i, line ->
                                     val st = strokeStyles.getOrNull(i) ?: (0 to 6f)
                                     listOf((-st.second) to st.first.toFloat()) + line.map { p -> mapX(p.x / 10000f) to mapY(p.y / 10000f) }
-                                }
+                                },
+                                selectedMentions.filter { !it.isGroup }.associate { it.id to it.handle },
+                                selectedMentions.filter { it.isGroup }.associate { it.id to it.label }
                             )
                         }
                         .padding(horizontal = 16.dp, vertical = 8.dp)
@@ -686,6 +693,59 @@ fun MediaEditorDialog(
                         modifier = Modifier.fillMaxWidth()
                     )
                 }
+                if (statusMode) {
+                    Spacer(Modifier.height(4.dp))
+                    Row(
+                        Modifier.fillMaxWidth(),
+                        verticalAlignment = Alignment.CenterVertically,
+                        horizontalArrangement = Arrangement.SpaceBetween
+                    ) {
+                        TextButton(onClick = { mentionPicker = true }) {
+                            Text(
+                                if (selectedMentions.isEmpty()) "@ Mention" else "@ Mention (${selectedMentions.size})",
+                                fontWeight = FontWeight.Bold
+                            )
+                        }
+                        Text(
+                            "Mentions stay hidden on the status",
+                            style = MaterialTheme.typography.labelSmall,
+                            color = scheme.onSurfaceVariant
+                        )
+                    }
+                    if (selectedMentions.isNotEmpty()) {
+                        androidx.compose.foundation.lazy.LazyRow(
+                            horizontalArrangement = Arrangement.spacedBy(8.dp),
+                            modifier = Modifier.fillMaxWidth()
+                        ) {
+                            items(selectedMentions, key = { it.key }) { target ->
+                                Row(
+                                    Modifier
+                                        .clip(RoundedCornerShape(20.dp))
+                                        .background(scheme.primaryContainer)
+                                        .padding(start = 10.dp, end = 4.dp, top = 5.dp, bottom = 5.dp),
+                                    verticalAlignment = Alignment.CenterVertically
+                                ) {
+                                    Text(
+                                        target.label,
+                                        style = MaterialTheme.typography.labelLarge,
+                                        color = scheme.onPrimaryContainer
+                                    )
+                                    IconButton(
+                                        onClick = { selectedMentions = selectedMentions.filterNot { it.key == target.key } },
+                                        modifier = Modifier.size(24.dp)
+                                    ) {
+                                        Icon(
+                                            Icons.Default.Close,
+                                            "Remove mention",
+                                            tint = scheme.onPrimaryContainer,
+                                            modifier = Modifier.size(14.dp)
+                                        )
+                                    }
+                                }
+                            }
+                        }
+                    }
+                }
                 Spacer(Modifier.height(8.dp))
                 Text(
                     if (isVideo) "Videos keep their quality — only the chosen part is sent."
@@ -717,6 +777,21 @@ fun MediaEditorDialog(
         } else {
             textEditorFor = null
         }
+    }
+
+    if (mentionPicker) {
+        StatusMentionPickerDialog(
+            targets = mentionTargets,
+            selected = selectedMentions,
+            onToggle = { target ->
+                selectedMentions = if (selectedMentions.any { it.key == target.key }) {
+                    selectedMentions.filterNot { it.key == target.key }
+                } else {
+                    selectedMentions + target
+                }
+            },
+            onDismiss = { mentionPicker = false }
+        )
     }
 
     if (stickerPicker) {

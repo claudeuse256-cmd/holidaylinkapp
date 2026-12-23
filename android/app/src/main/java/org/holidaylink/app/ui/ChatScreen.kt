@@ -1439,7 +1439,7 @@ fun ChatScreen(
             fileName = editor.fileName,
             mimeType = editor.mimeType,
             onCancel = { editorFor = null },
-            onSend = { caption, rotation, trimStart, trimEnd, cropRect, overlays, strokes ->
+            onSend = { caption, rotation, trimStart, trimEnd, cropRect, overlays, strokes, _, _ ->
                 editorFor = null
                 scope.launch {
                     val hasEdits = editor.kind == "image" &&

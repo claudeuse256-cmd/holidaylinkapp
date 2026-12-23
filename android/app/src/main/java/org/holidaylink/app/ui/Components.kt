@@ -48,6 +48,7 @@ import androidx.compose.foundation.shape.CircleShape
 import androidx.compose.foundation.shape.RoundedCornerShape
 import androidx.compose.material.icons.Icons
 import androidx.compose.material.icons.filled.ChevronRight
+import androidx.compose.material.icons.filled.Check
 import androidx.compose.material.icons.filled.Close
 import androidx.compose.material.icons.filled.Download
 import androidx.compose.material.icons.filled.ErrorOutline
@@ -185,7 +186,10 @@ fun Avatar(
         StatusRings.Ring.NONE -> null
     }
     // Premium members can wear a gradient ring instead of the green / grey status ring.
-    val premiumRing = PremiumLooks.ringColors(PremiumLooks.ringOf(statusUserId))
+    // Once every update is seen, the gradient fades towards grey and a check badge appears.
+    val premiumColors = PremiumLooks.ringColors(PremiumLooks.ringOf(statusUserId))
+    val premiumSeen = premiumColors != null && ring == StatusRings.Ring.SEEN
+    val premiumRing = premiumColors?.let { if (premiumSeen) mutedRingColors(it) else it }
     val hasRing = premiumRing != null || ringColor != null
     // With a ring the picture shrinks a little so the whole avatar keeps the size it was given.
     val picture = if (hasRing) size - (size * 0.16f).coerceAtLeast(7.dp) else size
@@ -282,6 +286,25 @@ fun Avatar(
                     .clip(CircleShape)
                     .background(Color(0xFF22C55E))
             )
+        }
+        if (premiumSeen) {
+            val badge = (size * 0.32f).coerceAtLeast(14.dp)
+            Box(
+                Modifier
+                    .align(if (online == true) Alignment.BottomStart else Alignment.BottomEnd)
+                    .size(badge)
+                    .clip(CircleShape)
+                    .background(Color(0xFF8E99A8))
+                    .border(1.5.dp, MaterialTheme.colorScheme.surface, CircleShape),
+                contentAlignment = Alignment.Center
+            ) {
+                Icon(
+                    Icons.Default.Check,
+                    "Seen",
+                    tint = Color.White,
+                    modifier = Modifier.size(badge * 0.62f)
+                )
+            }
         }
     }
 }

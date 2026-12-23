@@ -22,7 +22,12 @@ import androidx.compose.material.icons.filled.Add
 import androidx.compose.material.icons.automirrored.filled.ArrowBack
 import androidx.compose.foundation.layout.imePadding
 import androidx.compose.foundation.layout.navigationBarsPadding
+import androidx.compose.foundation.layout.statusBarsPadding
+import androidx.compose.foundation.rememberScrollState
+import androidx.compose.foundation.verticalScroll
 import androidx.compose.material.icons.automirrored.filled.Send
+import androidx.compose.material.icons.filled.Check
+import androidx.compose.material.icons.filled.Share
 import androidx.compose.ui.focus.onFocusChanged
 import android.content.Intent
 import androidx.activity.compose.rememberLauncherForActivityResult
@@ -178,8 +183,25 @@ private fun StatusPersonRow(person: StatusPerson, onClick: () -> Unit) {
         Modifier.fillMaxWidth().clickable(onClick = onClick).padding(horizontal = 16.dp, vertical = 8.dp),
         verticalAlignment = Alignment.CenterVertically
     ) {
-        Box(Modifier.size(58.dp).segmentedStatusRing(person.userId).padding(5.dp), contentAlignment = Alignment.Center) {
-            Avatar(name = person.name, photo = person.avatar, size = 48.dp)
+        Box(Modifier.size(58.dp), contentAlignment = Alignment.Center) {
+            Box(Modifier.size(58.dp).segmentedStatusRing(person.userId).padding(5.dp), contentAlignment = Alignment.Center) {
+                Avatar(name = person.name, photo = person.avatar, size = 48.dp)
+            }
+            if (PremiumLooks.ringColors(PremiumLooks.ringOf(person.userId)) != null &&
+                StatusRings.of(person.userId) == StatusRings.Ring.SEEN
+            ) {
+                Box(
+                    Modifier
+                        .align(Alignment.BottomEnd)
+                        .size(18.dp)
+                        .clip(CircleShape)
+                        .background(Color(0xFF8E99A8))
+                        .border(1.5.dp, MaterialTheme.colorScheme.background, CircleShape),
+                    contentAlignment = Alignment.Center
+                ) {
+                    Icon(Icons.Default.Check, "Seen", tint = Color.White, modifier = Modifier.size(11.dp))
+                }
+            }
         }
         Spacer(Modifier.width(14.dp))
         Column(Modifier.weight(1f)) {
@@ -722,7 +744,7 @@ fun StatusScreen(
                         Spacer(Modifier.width(14.dp))
                         Column(Modifier.weight(1f)) {
                             Text(
-                                update.body?.takeIf { it.isNotBlank() } ?: when (update.kind) {
+                                statusDisplayBody(update).takeIf { it.isNotBlank() } ?: when (update.kind) {
                                     "video" -> "Video"
                                     "image" -> "Photo"
                                     "voice" -> "Voice"
@@ -814,7 +836,7 @@ fun StatusScreen(
                 pendingEdit = null
                 statusMusicUri = null
             },
-            onSend = { caption, rotation, trimStart, trimEnd, cropRect, overlays, strokes ->
+            onSend = { caption, rotation, trimStart, trimEnd, cropRect, overlays, strokes, mentionedUserIds, mentionedGroupIds ->
                 pendingEdit = null
                 val stickerIds = overlays.filter { it.kind == "sticker" }.mapNotNull { it.stickerRef }
                 val appContext = context.applicationContext
@@ -831,6 +853,8 @@ fun StatusScreen(
                             mediaUri = Uri.fromFile(source),
                             mediaKind = "video",
                             fileName = source.name,
+                            mentionedUserIds = mentionedUserIds,
+                            mentionedGroupIds = mentionedGroupIds,
                             editedVideoFile = source,
                             trimStartMs = trimStart,
                             trimEndMs = trimEnd,
@@ -853,6 +877,8 @@ fun StatusScreen(
                             mediaUri = null,
                             mediaKind = "image",
                             fileName = source.name,
+                            mentionedUserIds = mentionedUserIds,
+                            mentionedGroupIds = mentionedGroupIds,
                             stickerIds = stickerIds,
                             onProgress = onProgress
                         )
@@ -901,7 +927,20 @@ fun StatusScreen(
                 viewerOpen = false
                 if (autoOpened || autoOpenedStatus) onBack()
             },
-            onReply = { status -> onReply?.invoke(status) }
+            onReply = { status -> onReply?.invoke(status) },
+            onReshared = { reload++ },
+            onOpenOriginal = { originalId ->
+                val target = statuses.firstOrNull { it.id == originalId }?.takeIf { s -> visible.any { it.id == s.id } }
+                if (target != null) {
+                    openViewer(target)
+                } else {
+                    android.widget.Toast.makeText(
+                        context,
+                        "The original status is no longer available.",
+                        android.widget.Toast.LENGTH_SHORT
+                    ).show()
+                }
+            }
         )
     }
 
@@ -978,6 +1017,14 @@ private fun StatusRow(
 	            if (displayBody.isNotBlank()) {
 	                Spacer(Modifier.height(4.dp))
 	                Text(displayBody, style = MaterialTheme.typography.bodyMedium)
+	            }
+	            if (!status.resharedFromName.isNullOrBlank()) {
+	                Spacer(Modifier.height(4.dp))
+	                Text(
+	                    "Reshared from ${status.resharedFromName}",
+	                    style = MaterialTheme.typography.labelSmall,
+	                    color = MaterialTheme.colorScheme.primary
+	                )
 	            }
 	            if (!status.mediaUrl.isNullOrBlank() && status.kind != "voice") {
 	                Spacer(Modifier.height(8.dp))
@@ -1279,6 +1326,7 @@ private fun StatusViewersSheet(status: StatusUpdate, onDismiss: () -> Unit) {
                     .fillMaxHeight(sheetFraction)
                     .clip(RoundedCornerShape(topStart = 22.dp, topEnd = 22.dp))
                     .background(MaterialTheme.colorScheme.surface)
+                    .navigationBarsPadding()
             ) {
                 Column(
                     Modifier
@@ -1569,6 +1617,9 @@ private suspend fun loadFirestoreStatuses(
             audience = d.getString("audience")
                 ?: if (d.getBoolean("official") == true || userId in PublicStatus.officialIds) "public" else "contacts",
             excludedUserIds = (d.get("excludedUserIds") as? List<*>)?.mapNotNull { it as? String }.orEmpty(),
+            resharedFromUid = d.getString("resharedFromUid"),
+            resharedFromName = d.getString("resharedFromName"),
+            resharedFromStatusId = d.getString("resharedFromStatusId"),
             createdAt = (d.safeTimestamp("createdAt")?.toDate()?.toInstant()?.toString()).orEmpty(),
             viewerCount = 0,
             seenByMe = false
@@ -1830,6 +1881,44 @@ internal suspend fun postFirestoreStatus(
     }
 }
 
+/** Posts a fresh 24-hour copy of someone else's update with visible attribution. */
+internal suspend fun reshareFirestoreStatus(
+    original: StatusUpdate
+): String {
+    val uid = FirebaseBackend.uid ?: throw ApiException("Sign in again first.")
+    val now = ServerClock.now()
+    val privacy = runCatching { FirestorePrefs.loadPrivacy() }.getOrNull() ?: PrivacySettings()
+    val audience = privacy.status
+    val excludedIds = if (audience == StatusAudience.FRIENDS_EXCEPT) privacy.statusExclude else emptyList()
+    val body = statusDisplayBody(original)
+    val statusRef = FirebaseBackend.db.collection("statuses").document()
+    statusRef.set(
+        mapOf(
+            "userId" to uid,
+            "kind" to original.kind,
+            "body" to body,
+            "mediaUrl" to original.mediaUrl,
+            "audioBlob" to original.audioBlob,
+            "durationMs" to original.durationMs,
+            "mentions" to emptyList<String>(),
+            "mentionUserIds" to emptyList<String>(),
+            "mentionHandles" to emptyList<String>(),
+            "mentionGroupIds" to emptyList<String>(),
+            "mentionGroupNames" to emptyList<String>(),
+            "stickerIds" to original.stickerIds,
+            "musicUrl" to original.musicUrl,
+            "audience" to audience.wire,
+            "excludedUserIds" to excludedIds,
+            "resharedFromUid" to original.userId,
+            "resharedFromName" to original.userName,
+            "resharedFromStatusId" to original.id,
+            "createdAt" to now,
+            "expiresAt" to com.google.firebase.Timestamp(now.seconds + 24 * 3600, 0)
+        )
+    ).await()
+    return statusRef.id
+}
+
 /** Horizontal strip of people who have a status, shown above the list. */
 @Composable
 private fun StatusReel(
@@ -1913,7 +2002,7 @@ private fun StatusReel(
 
 private fun statusDisplayBody(status: StatusUpdate): String {
     var body = status.body.orEmpty()
-    // Older versions inserted @handles into the body; hide them because mentions render as chips.
+    // Mentions are never shown on the status; older versions left raw @handles in the body.
     val tokens = (status.mentionHandles + status.mentions).filter { it.isNotBlank() }.distinct()
     tokens.forEach { h ->
         body = body.replace(Regex("(^|\\s)@" + Regex.escape(h) + "(?=\\s|$)", RegexOption.IGNORE_CASE), " ")
@@ -1939,7 +2028,9 @@ private fun StatusViewer(
     onDelete: (StatusUpdate) -> Unit,
     onViewers: (StatusUpdate) -> Unit,
     onDismiss: () -> Unit,
-    onReply: ((StatusUpdate) -> Unit)? = null
+    onReply: ((StatusUpdate) -> Unit)? = null,
+    onReshared: () -> Unit = {},
+    onOpenOriginal: (String) -> Unit = {}
 ) {
     var reelIndex by remember(reels) { mutableIntStateOf(0) }
     var index by remember(reels) {
@@ -1950,6 +2041,7 @@ private fun StatusViewer(
     var videoPlayer by remember { mutableStateOf<VideoView?>(null) }
     val updates = reels[reelIndex.coerceIn(0, reels.lastIndex)]
     val current = updates[index.coerceIn(0, updates.lastIndex)]
+    var shareOpen by remember(current.id) { mutableStateOf(false) }
     val context = LocalContext.current
     val scope = rememberCoroutineScope()
     // Status videos are kept on the phone once watched, so replaying one offline still works.
@@ -1987,8 +2079,8 @@ private fun StatusViewer(
         }
     }
 
-    LaunchedEffect(reelIndex, index, paused, current.kind, videoFailed) {
-        if (paused) {
+    LaunchedEffect(reelIndex, index, paused, shareOpen, current.kind, videoFailed) {
+        if (paused || shareOpen) {
             videoPlayer?.pause()
             return@LaunchedEffect
         }
@@ -2156,7 +2248,13 @@ private fun StatusViewer(
                 }
             }
 
-            Column(Modifier.fillMaxSize()) {
+            Column(
+                Modifier
+                    .fillMaxSize()
+                    .statusBarsPadding()
+                    .navigationBarsPadding()
+                    .imePadding()
+            ) {
                 Row(
                     Modifier
                         .fillMaxWidth()
@@ -2219,6 +2317,32 @@ private fun StatusViewer(
                         IconButton(onClick = { onDelete(current) }) {
                             Icon(Icons.Default.Delete, "Delete", tint = Color.White)
                         }
+                    }
+                    IconButton(onClick = { shareOpen = true }) {
+                        Icon(Icons.Default.Share, "Share status", tint = Color.White)
+                    }
+                }
+
+                if (!current.resharedFromName.isNullOrBlank()) {
+                    Row(
+                        Modifier
+                            .padding(start = 16.dp, top = 2.dp)
+                            .clip(RoundedCornerShape(50))
+                            .background(Color.Black.copy(alpha = 0.45f))
+                            .clickable(enabled = !current.resharedFromStatusId.isNullOrBlank()) {
+                                current.resharedFromStatusId?.let(onOpenOriginal)
+                            }
+                            .padding(horizontal = 12.dp, vertical = 6.dp),
+                        verticalAlignment = Alignment.CenterVertically
+                    ) {
+                        Icon(Icons.Default.Share, null, tint = Color.White.copy(alpha = 0.85f), modifier = Modifier.size(13.dp))
+                        Spacer(Modifier.width(6.dp))
+                        Text(
+                            "Reshared from ${current.resharedFromName}",
+                            color = Color.White,
+                            style = MaterialTheme.typography.labelMedium,
+                            fontWeight = FontWeight.Medium
+                        )
                     }
                 }
 
@@ -2346,8 +2470,6 @@ private fun StatusViewer(
                     Row(
                         Modifier
                             .fillMaxWidth()
-                            .navigationBarsPadding()
-                            .imePadding()
                             .padding(horizontal = 12.dp, vertical = 8.dp),
                         verticalAlignment = Alignment.CenterVertically
                     ) {
@@ -2458,6 +2580,248 @@ private fun StatusViewer(
                     Spacer(Modifier.height(22.dp))
                 }
             }
+        }
+    }
+
+    if (shareOpen) {
+        StatusShareSheet(
+            status = current,
+            canReshare = !mine && current.userId !in PublicStatus.officialIds,
+            onDismiss = { shareOpen = false },
+            onReshare = {
+                shareOpen = false
+                scope.launch {
+                    runCatching { reshareFirestoreStatus(current) }
+                        .onSuccess {
+                            android.widget.Toast.makeText(context, "Reshared to your status", android.widget.Toast.LENGTH_SHORT).show()
+                            onReshared()
+                        }
+                        .onFailure {
+                            android.widget.Toast.makeText(context, "Couldn't reshare that status", android.widget.Toast.LENGTH_SHORT).show()
+                        }
+                }
+            },
+            onSendToChat = { chatId ->
+                shareOpen = false
+                scope.launch {
+                    runCatching {
+                        FirestoreChat.send(
+                            chatId = chatId,
+                            text = "Shared a status",
+                            kind = "text",
+                            replyToId = current.id,
+                            replyToBody = statusDisplayBody(current).take(100).ifBlank { "Photo or video status" },
+                            replyToName = "Shared status"
+                        )
+                    }.onSuccess {
+                        android.widget.Toast.makeText(context, "Sent in chat", android.widget.Toast.LENGTH_SHORT).show()
+                    }.onFailure {
+                        android.widget.Toast.makeText(context, "Couldn't send that status", android.widget.Toast.LENGTH_SHORT).show()
+                    }
+                }
+            }
+        )
+    }
+}
+
+private data class StatusShareChat(
+    val id: String,
+    val title: String,
+    val isGroup: Boolean,
+    val avatar: String?
+)
+
+@Composable
+private fun StatusShareSheet(
+    status: StatusUpdate,
+    canReshare: Boolean,
+    onDismiss: () -> Unit,
+    onReshare: () -> Unit,
+    onSendToChat: (String) -> Unit
+) {
+    val context = LocalContext.current
+    val scheme = MaterialTheme.colorScheme
+    val uid = FirebaseBackend.uid.orEmpty()
+    var chats by remember(status.id) { mutableStateOf<List<StatusShareChat>>(emptyList()) }
+    var loadingChats by remember(status.id) { mutableStateOf(true) }
+    LaunchedEffect(uid, status.id) {
+        if (uid.isBlank()) {
+            loadingChats = false
+            return@LaunchedEffect
+        }
+        chats = runCatching {
+            val rows = FirestoreChat.chatsFlow(uid).first()
+            val directIds = rows.filter { !it.isGroup }.mapNotNull { it.peerId }.distinct()
+            val peers = runCatching { FirestoreChat.resolvePeers(directIds) }.getOrDefault(emptyMap())
+            rows.mapNotNull { row ->
+                if (row.isGroup) {
+                    StatusShareChat(row.id, row.title.ifBlank { "Group" }, true, row.photo)
+                } else {
+                    row.peerId?.let { pid ->
+                        val p = peers[pid]
+                        StatusShareChat(
+                            id = row.id,
+                            title = p?.displayName?.takeIf { it.isNotBlank() } ?: "HolidayLink user",
+                            isGroup = false,
+                            avatar = p?.avatarUrl
+                        )
+                    }
+                }
+            }.distinctBy { it.id }.take(30)
+        }.getOrDefault(emptyList())
+        loadingChats = false
+    }
+    Dialog(onDismissRequest = onDismiss, properties = DialogProperties(usePlatformDefaultWidth = false)) {
+        Box(Modifier.fillMaxSize()) {
+            Box(
+                Modifier
+                    .fillMaxSize()
+                    .background(Color.Black.copy(alpha = 0.45f))
+                    .clickable(onClick = onDismiss)
+            )
+            Column(
+                Modifier
+                    .align(Alignment.BottomCenter)
+                    .fillMaxWidth()
+                    .heightIn(max = 580.dp)
+                    .clip(RoundedCornerShape(topStart = 22.dp, topEnd = 22.dp))
+                    .background(scheme.surface)
+                    .navigationBarsPadding()
+            ) {
+                Box(Modifier.fillMaxWidth().padding(top = 10.dp), contentAlignment = Alignment.Center) {
+                    Box(
+                        Modifier
+                            .width(38.dp)
+                            .height(4.dp)
+                            .clip(RoundedCornerShape(2.dp))
+                            .background(scheme.outlineVariant)
+                    )
+                }
+                Text(
+                    "Share status",
+                    style = MaterialTheme.typography.titleMedium,
+                    fontWeight = FontWeight.SemiBold,
+                    modifier = Modifier.padding(horizontal = 20.dp, vertical = 10.dp)
+                )
+                Column(
+                    Modifier
+                        .fillMaxWidth()
+                        .verticalScroll(rememberScrollState())
+                        .padding(bottom = 12.dp)
+                ) {
+                    if (canReshare) {
+                        StatusShareAction(
+                            title = "Reshare to my status",
+                            subtitle = "Posts it for 24 hours with \"Reshared from ${status.userName}\"",
+                            icon = Icons.Default.Share,
+                            onClick = onReshare
+                        )
+                    }
+                    StatusShareAction(
+                        title = "Share outside HolidayLink",
+                        subtitle = "Send the caption or media link to another app",
+                        icon = Icons.Default.Share,
+                        onClick = {
+                            val body = statusDisplayBody(status)
+                            val link = status.mediaUrl?.takeIf { it.isNotBlank() }
+                            val shareText = listOfNotNull(body.takeIf { it.isNotBlank() }, link)
+                                .joinToString("\n")
+                                .ifBlank { "Shared from HolidayLink" }
+                            runCatching {
+                                val send = Intent(Intent.ACTION_SEND).apply {
+                                    type = "text/plain"
+                                    putExtra(Intent.EXTRA_TEXT, shareText)
+                                }
+                                context.startActivity(Intent.createChooser(send, "Share status"))
+                            }
+                            onDismiss()
+                        }
+                    )
+                    Spacer(Modifier.height(6.dp))
+                    Text(
+                        "Send in chat",
+                        style = MaterialTheme.typography.labelMedium,
+                        color = scheme.onSurfaceVariant,
+                        modifier = Modifier.padding(horizontal = 20.dp, vertical = 4.dp)
+                    )
+                    when {
+                        loadingChats -> Row(
+                            Modifier.fillMaxWidth().padding(20.dp),
+                            verticalAlignment = Alignment.CenterVertically
+                        ) {
+                            CircularProgressIndicator(Modifier.size(18.dp), strokeWidth = 2.dp)
+                            Spacer(Modifier.width(10.dp))
+                            Text("Loading chats...", style = MaterialTheme.typography.bodySmall, color = scheme.onSurfaceVariant)
+                        }
+
+                        chats.isEmpty() -> Text(
+                            "No chats yet. Start a chat first.",
+                            style = MaterialTheme.typography.bodySmall,
+                            color = scheme.onSurfaceVariant,
+                            modifier = Modifier.padding(horizontal = 20.dp, vertical = 8.dp)
+                        )
+
+                        else -> chats.forEach { chat ->
+                            Row(
+                                Modifier
+                                    .fillMaxWidth()
+                                    .clickable { onSendToChat(chat.id) }
+                                    .padding(horizontal = 16.dp, vertical = 8.dp),
+                                verticalAlignment = Alignment.CenterVertically
+                            ) {
+                                Avatar(name = chat.title, photo = chat.avatar, size = 38.dp)
+                                Spacer(Modifier.width(12.dp))
+                                Column(Modifier.weight(1f)) {
+                                    Text(
+                                        chat.title,
+                                        style = MaterialTheme.typography.bodyLarge,
+                                        fontWeight = FontWeight.Medium,
+                                        maxLines = 1,
+                                        overflow = TextOverflow.Ellipsis
+                                    )
+                                    Text(
+                                        if (chat.isGroup) "Group" else "Direct chat",
+                                        style = MaterialTheme.typography.labelSmall,
+                                        color = scheme.onSurfaceVariant
+                                    )
+                                }
+                            }
+                        }
+                    }
+                }
+            }
+        }
+    }
+}
+
+@Composable
+private fun StatusShareAction(
+    title: String,
+    subtitle: String,
+    icon: androidx.compose.ui.graphics.vector.ImageVector,
+    onClick: () -> Unit
+) {
+    val scheme = MaterialTheme.colorScheme
+    Row(
+        Modifier
+            .fillMaxWidth()
+            .clickable(onClick = onClick)
+            .padding(horizontal = 20.dp, vertical = 10.dp),
+        verticalAlignment = Alignment.CenterVertically
+    ) {
+        Box(
+            Modifier
+                .size(38.dp)
+                .clip(CircleShape)
+                .background(scheme.primary.copy(alpha = 0.14f)),
+            contentAlignment = Alignment.Center
+        ) {
+            Icon(icon, null, tint = scheme.primary, modifier = Modifier.size(19.dp))
+        }
+        Spacer(Modifier.width(12.dp))
+        Column(Modifier.weight(1f)) {
+            Text(title, style = MaterialTheme.typography.bodyLarge, fontWeight = FontWeight.SemiBold)
+            Text(subtitle, style = MaterialTheme.typography.labelSmall, color = scheme.onSurfaceVariant, lineHeight = 16.sp)
         }
     }
 }

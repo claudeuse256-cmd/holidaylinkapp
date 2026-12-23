@@ -304,7 +304,11 @@ data class StatusUpdate(
 	    /** Audience chosen when the update was posted: public | contacts | contacts_except. */
 	    val audience: String = "contacts",
 	    /** UIDs that may not see this update (Friends except). */
-	    val excludedUserIds: List<String> = emptyList()
+	    val excludedUserIds: List<String> = emptyList(),
+	    /** Attribution when this update was reshared from someone else's status. */
+	    val resharedFromUid: String? = null,
+	    val resharedFromName: String? = null,
+	    val resharedFromStatusId: String? = null
 	)
 
 data class DeviceSession(

@@ -79,42 +79,67 @@ fun Modifier.segmentedStatusRing(
     val topLeft = Offset(stroke / 2f, stroke / 2f)
     val arc = Size(size.width - stroke, size.height - stroke)
     val flags = StatusRings.segmentsOf(userId)
+    val premium = PremiumLooks.ringColors(PremiumLooks.ringOf(userId))
     if (flags.isEmpty()) {
         // No active status, but a Premium member can still wear a gradient ring on their photo.
-        val premium = PremiumLooks.ringColors(PremiumLooks.ringOf(userId)) ?: return@drawBehind
-        drawArc(
-            brush = Brush.sweepGradient(premium),
-            startAngle = 0f, sweepAngle = 360f, useCenter = false,
-            topLeft = topLeft, size = arc, style = Stroke(width = stroke)
-        )
+        if (premium != null) {
+            drawArc(
+                brush = Brush.sweepGradient(premium),
+                startAngle = 0f, sweepAngle = 360f, useCenter = false,
+                topLeft = topLeft, size = arc, style = Stroke(width = stroke)
+            )
+        }
         return@drawBehind
     }
-    val premium = PremiumLooks.ringColors(PremiumLooks.ringOf(userId))
     val count = flags.size
+    val seenPremium = premium?.let { mutedRingColors(it) }
     if (count == 1) {
-        drawArc(
-            color = if (flags[0]) seenColor else newColor,
-            startAngle = 0f, sweepAngle = 360f, useCenter = false,
-            topLeft = topLeft, size = arc, style = Stroke(width = stroke)
-        )
+        val seen = flags[0]
+        if (premium != null && seenPremium != null) {
+            drawArc(
+                brush = Brush.sweepGradient(if (seen) seenPremium else premium),
+                startAngle = 0f, sweepAngle = 360f, useCenter = false,
+                topLeft = topLeft, size = arc, style = Stroke(width = stroke)
+            )
+        } else {
+            drawArc(
+                color = if (seen) seenColor else newColor,
+                startAngle = 0f, sweepAngle = 360f, useCenter = false,
+                topLeft = topLeft, size = arc, style = Stroke(width = stroke)
+            )
+        }
     } else {
         val gap = if (count > 20) 2f else 6f
         val sweep = 360f / count - gap
         flags.forEachIndexed { index, seen ->
-            drawArc(
-                color = if (seen) seenColor else newColor,
-                startAngle = -90f + index * 360f / count + gap / 2f,
-                sweepAngle = sweep, useCenter = false,
-                topLeft = topLeft, size = arc,
-                style = Stroke(width = stroke, cap = StrokeCap.Butt)
-            )
+            val start = -90f + index * 360f / count + gap / 2f
+            if (premium != null && seenPremium != null) {
+                // Premium arcs stay vivid while unread and fade to a muted gradient once seen.
+                drawArc(
+                    brush = Brush.sweepGradient(if (seen) seenPremium else premium),
+                    startAngle = start, sweepAngle = sweep, useCenter = false,
+                    topLeft = topLeft, size = arc,
+                    style = Stroke(width = stroke, cap = StrokeCap.Butt)
+                )
+            } else {
+                drawArc(
+                    color = if (seen) seenColor else newColor,
+                    startAngle = start, sweepAngle = sweep, useCenter = false,
+                    topLeft = topLeft, size = arc,
+                    style = Stroke(width = stroke, cap = StrokeCap.Butt)
+                )
+            }
         }
     }
-    if (premium != null) {
-        drawArc(
-            brush = Brush.sweepGradient(premium),
-            startAngle = 0f, sweepAngle = 360f, useCenter = false,
-            topLeft = topLeft, size = arc, style = Stroke(width = stroke)
-        )
-    }
+}
+
+/** Desaturated, slightly transparent version of a Premium ring for updates that are already seen. */
+internal fun mutedRingColors(colors: List<Color>): List<Color> = colors.map { c ->
+    val grey = Color(0xFF9AA0A6)
+    Color(
+        red = c.red * 0.35f + grey.red * 0.65f,
+        green = c.green * 0.35f + grey.green * 0.65f,
+        blue = c.blue * 0.35f + grey.blue * 0.65f,
+        alpha = 0.85f
+    )
 }

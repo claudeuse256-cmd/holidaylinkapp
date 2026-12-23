@@ -29,13 +29,17 @@ import androidx.compose.foundation.layout.aspectRatio
 import androidx.compose.foundation.layout.fillMaxSize
 import androidx.compose.foundation.layout.fillMaxWidth
 import androidx.compose.foundation.layout.height
+import androidx.compose.foundation.layout.imePadding
+import androidx.compose.foundation.layout.navigationBarsPadding
 import androidx.compose.foundation.layout.padding
 import androidx.compose.foundation.layout.size
 import androidx.compose.foundation.layout.width
 import androidx.compose.foundation.lazy.grid.GridCells
 import androidx.compose.foundation.lazy.grid.LazyVerticalGrid
 import androidx.compose.foundation.lazy.grid.items
+import androidx.compose.foundation.rememberScrollState
 import androidx.compose.foundation.shape.RoundedCornerShape
+import androidx.compose.foundation.verticalScroll
 
 import androidx.compose.material.icons.Icons
 import androidx.compose.material.icons.automirrored.filled.ArrowBack
@@ -97,7 +101,7 @@ data class GalleryItem(
     val durationMs: Long = 0L
 )
 
-private data class StatusMentionTarget(
+internal data class StatusMentionTarget(
     val key: String,          // "user:<id>" or "group:<chatId>"
     val id: String,           // user id or chat id
     val label: String,        // display name
@@ -106,6 +110,123 @@ private data class StatusMentionTarget(
     val avatarUrl: String? = null,
     val subtitle: String = ""
 )
+
+/** People and groups from recent chats that can be @mentioned from any status editor. */
+@Composable
+internal fun rememberStatusMentionTargets(): List<StatusMentionTarget> {
+    var targets by remember { mutableStateOf<List<StatusMentionTarget>>(emptyList()) }
+    LaunchedEffect(Unit) {
+        val uid = FirebaseBackend.uid.orEmpty()
+        if (uid.isBlank()) return@LaunchedEffect
+        runCatching {
+            FirestoreChat.chatsFlow(uid).collect { rows ->
+                val directIds = rows.filter { !it.isGroup }.mapNotNull { it.peerId }.distinct()
+                val people = FirestoreChat.resolvePeers(directIds).values.map { person ->
+                    val handle = person.username.takeIf { it.isNotBlank() } ?: person.id
+                    StatusMentionTarget(
+                        key = "user:${person.id}",
+                        id = person.id,
+                        label = person.displayName.ifBlank { handle },
+                        handle = handle,
+                        isGroup = false,
+                        avatarUrl = person.avatarUrl,
+                        subtitle = if (person.username.isNotBlank()) "@${person.username}" else "HolidayLink contact"
+                    )
+                }
+                val groups = rows.filter { it.isGroup }.map { chat ->
+                    val name = chat.title.ifBlank { "Group" }
+                    val handle = name.replace(Regex("[^A-Za-z0-9_]"), "").take(24).ifBlank { chat.id.take(8) }
+                    StatusMentionTarget(
+                        key = "group:${chat.id}",
+                        id = chat.id,
+                        label = name,
+                        handle = handle,
+                        isGroup = true,
+                        avatarUrl = chat.photo,
+                        subtitle = when {
+                            chat.isCommunity -> "Community"
+                            chat.isBroadcast -> "Broadcast"
+                            else -> "Group"
+                        }
+                    )
+                }
+                targets = (people + groups)
+                    .distinctBy { it.key }
+                    .sortedWith(compareBy({ !it.isGroup }, { it.label.lowercase() }))
+            }
+        }
+    }
+    return targets
+}
+
+/** Searchable people/group mention picker shared by the text, photo and video status editors. */
+@Composable
+internal fun StatusMentionPickerDialog(
+    targets: List<StatusMentionTarget>,
+    selected: List<StatusMentionTarget>,
+    onToggle: (StatusMentionTarget) -> Unit,
+    onDismiss: () -> Unit
+) {
+    var search by remember { mutableStateOf("") }
+    AlertDialog(
+        onDismissRequest = onDismiss,
+        title = { Text("Mention people or groups") },
+        text = {
+            Column {
+                OutlinedTextField(
+                    value = search,
+                    onValueChange = { search = it },
+                    label = { Text("Search people or groups") },
+                    singleLine = true,
+                    modifier = Modifier.fillMaxWidth()
+                )
+                Spacer(Modifier.height(8.dp))
+                val matches = targets.filter {
+                    search.isBlank() ||
+                        it.label.contains(search, true) ||
+                        it.handle.contains(search.trimStart('@'), true) ||
+                        it.subtitle.contains(search, true)
+                }
+                if (matches.isEmpty()) {
+                    Text(
+                        "No chats found. Start a chat or join a group first.",
+                        style = MaterialTheme.typography.bodySmall
+                    )
+                } else {
+                    androidx.compose.foundation.lazy.LazyColumn(Modifier.height(280.dp)) {
+                        items(matches, key = { it.key }) { target ->
+                            val added = selected.any { it.key == target.key }
+                            Row(
+                                Modifier
+                                    .fillMaxWidth()
+                                    .clickable { onToggle(target) }
+                                    .padding(vertical = 10.dp),
+                                verticalAlignment = Alignment.CenterVertically
+                            ) {
+                                Avatar(name = target.label, photo = target.avatarUrl, size = 38.dp)
+                                Spacer(Modifier.width(10.dp))
+                                Column(Modifier.weight(1f)) {
+                                    Text(target.label, fontWeight = FontWeight.SemiBold)
+                                    Text(
+                                        if (target.isGroup) target.subtitle else target.subtitle.ifBlank { "HolidayLink contact" },
+                                        style = MaterialTheme.typography.labelSmall,
+                                        color = MaterialTheme.colorScheme.onSurfaceVariant
+                                    )
+                                }
+                                if (added) {
+                                    Text("Added", style = MaterialTheme.typography.labelSmall, color = MaterialTheme.colorScheme.primary)
+                                }
+                            }
+                        }
+                    }
+                }
+            }
+        },
+        confirmButton = {
+            TextButton(onClick = onDismiss) { Text("Done") }
+        }
+    )
+}
 
 private fun queryRecentMedia(context: Context, limit: Int = 4000): List<GalleryItem> {
     val resolver = context.contentResolver
@@ -582,6 +703,8 @@ fun StatusTextComposerPage(
         Modifier
             .fillMaxSize()
             .background(MaterialTheme.colorScheme.surface)
+            .imePadding()
+            .navigationBarsPadding()
     ) {
         Row(
             Modifier
@@ -648,7 +771,9 @@ fun StatusTextComposerPage(
 
         Column(
             Modifier
-                .fillMaxSize()
+                .fillMaxWidth()
+                .weight(1f)
+                .verticalScroll(rememberScrollState())
                 .padding(16.dp)
         ) {
             OutlinedTextField(

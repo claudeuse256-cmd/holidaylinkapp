@@ -28,6 +28,8 @@ import androidx.compose.material.icons.filled.Brush
 import androidx.compose.material.icons.filled.CardGiftcard
 import androidx.compose.material.icons.filled.Check
 import androidx.compose.material.icons.filled.Favorite
+import androidx.compose.material.icons.filled.KeyboardArrowDown
+import androidx.compose.material.icons.filled.KeyboardArrowUp
 import androidx.compose.material.icons.filled.Palette
 import androidx.compose.material.icons.filled.PhotoCamera
 import androidx.compose.material.icons.filled.Refresh
@@ -108,6 +110,7 @@ fun SubscriptionScreen(onBack: () -> Unit, initialPhone: String = "") {
     var selectedId by remember { mutableStateOf("") }
     var phone by remember { mutableStateOf(initialPhone) }
     LaunchedEffect(initialPhone) { if (phone.isBlank() && initialPhone.isNotBlank()) phone = initialPhone }
+    var paymentExpanded by remember { mutableStateOf(false) }
     var busy by remember { mutableStateOf(false) }
     var refreshing by remember { mutableStateOf(false) }
     var error by remember { mutableStateOf("") }
@@ -146,6 +149,7 @@ fun SubscriptionScreen(onBack: () -> Unit, initialPhone: String = "") {
         if (busy || uid.isBlank()) return
         val p = phone.trim()
         if (p.length < 7) {
+            paymentExpanded = true
             error = "Enter the mobile money number you will pay with."
             return
         }
@@ -447,16 +451,78 @@ fun SubscriptionScreen(onBack: () -> Unit, initialPhone: String = "") {
                                 }
                             }
                             Spacer(Modifier.height(12.dp))
-                            OutlinedTextField(
-                                value = phone,
-                                onValueChange = { phone = it },
-                                label = { Text("Mobile money number") },
-                                placeholder = { Text("07XX XXX XXX") },
-                                singleLine = true,
-                                shape = RoundedCornerShape(16.dp),
-                                keyboardOptions = KeyboardOptions(keyboardType = KeyboardType.Phone),
-                                modifier = Modifier.fillMaxWidth()
-                            )
+                            // Payment details stay tucked away until needed; Subscribe expands this row
+                            // automatically if the saved number is missing.
+                            Column(
+                                Modifier
+                                    .fillMaxWidth()
+                                    .clip(RoundedCornerShape(16.dp))
+                                    .background(scheme.surfaceContainerHigh)
+                                    .border(1.dp, scheme.outlineVariant.copy(alpha = 0.6f), RoundedCornerShape(16.dp))
+                            ) {
+                                Row(
+                                    Modifier
+                                        .fillMaxWidth()
+                                        .clickable { paymentExpanded = !paymentExpanded }
+                                        .padding(horizontal = 16.dp, vertical = 12.dp),
+                                    verticalAlignment = Alignment.CenterVertically
+                                ) {
+                                    Column(Modifier.weight(1f)) {
+                                        Text(
+                                            "Mobile money",
+                                            color = scheme.onSurface,
+                                            fontWeight = FontWeight.SemiBold,
+                                            fontSize = 14.sp
+                                        )
+                                        Spacer(Modifier.height(2.dp))
+                                        Text(
+                                            if (phone.isBlank()) "Enter the number you will pay with"
+                                            else "Paying from ${phone.trim()}",
+                                            color = scheme.onSurfaceVariant,
+                                            fontSize = 12.sp,
+                                            maxLines = 1
+                                        )
+                                    }
+                                    Text(
+                                        when {
+                                            paymentExpanded -> "Hide"
+                                            phone.isBlank() -> "Add number"
+                                            else -> "Change"
+                                        },
+                                        color = scheme.primary,
+                                        fontWeight = FontWeight.SemiBold,
+                                        fontSize = 12.sp
+                                    )
+                                    Spacer(Modifier.width(4.dp))
+                                    Icon(
+                                        if (paymentExpanded) Icons.Default.KeyboardArrowUp else Icons.Default.KeyboardArrowDown,
+                                        if (paymentExpanded) "Collapse payment details" else "Expand payment details",
+                                        tint = scheme.onSurfaceVariant,
+                                        modifier = Modifier.size(20.dp)
+                                    )
+                                }
+                                if (paymentExpanded) {
+                                    Column(Modifier.padding(start = 12.dp, end = 12.dp, bottom = 12.dp)) {
+                                        OutlinedTextField(
+                                            value = phone,
+                                            onValueChange = { phone = it },
+                                            label = { Text("Mobile money number") },
+                                            placeholder = { Text("07XX XXX XXX") },
+                                            singleLine = true,
+                                            shape = RoundedCornerShape(14.dp),
+                                            keyboardOptions = KeyboardOptions(keyboardType = KeyboardType.Phone),
+                                            modifier = Modifier.fillMaxWidth()
+                                        )
+                                        Spacer(Modifier.height(6.dp))
+                                        Text(
+                                            "You will get a payment prompt on your phone after tapping Subscribe.",
+                                            color = scheme.onSurfaceVariant,
+                                            fontSize = 12.sp,
+                                            lineHeight = 16.sp
+                                        )
+                                    }
+                                }
+                            }
                         }
                     }
 
