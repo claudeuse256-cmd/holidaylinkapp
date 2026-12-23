@@ -1436,13 +1436,17 @@ app.get('/link-preview/user/:id', async (req, res) => {
     const photo = String(d.profilePic || d.photoURL || d.avatarUrl || d.photo || '').trim();
     // Banner: a picture (ImgBB) or a short live video/GIF (Cloudinary), set in the app.
     const banner = String(d.bannerUrl || d.banner || '').trim();
+    const premium = d.premiumLifetime === true || d.premiumDeveloper === true || Number(d.premiumUntil || 0) > Date.now();
+    const fx = premium ? String(d.nameEffect || '').toLowerCase() : '';
     res.json({
       id: snap.id,
       name: String(d.name || d.displayName || 'HolidayLink user'),
       username: String(d.username || ''),
       about: String(d.about || d.bio || ''),
       photo: /^https:\/\//i.test(photo) ? photo : '',
-      banner: /^https:\/\//i.test(banner) && banner.length < 900 ? banner : ''
+      banner: /^https:\/\//i.test(banner) && banner.length < 900 ? banner : '',
+      premium,
+      nameEffect: ['gold', 'aurora', 'sunset', 'emerald', 'ice'].includes(fx) ? fx : ''
     });
   } catch (e) { res.status(500).json({ error: 'FAILED' }); }
 });
