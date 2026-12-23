@@ -83,7 +83,8 @@ fun ChatExtrasSection(
     chatLabel: String,
     onOpenScheduled: () -> Unit,
     /** Group info already offers the background as a quick action, so it passes false. */
-    showWallpaper: Boolean = true
+    showWallpaper: Boolean = true,
+    onOpenPremium: () -> Unit = {}
 ) {
     val settings = AppSettings.state
     var wallpaperOpen by remember { mutableStateOf(false) }
@@ -123,6 +124,7 @@ fun ChatExtrasSection(
             title = "Chat background",
             onPick = { preset -> AppSettings.setChatWallpaperPresetFor(chatId, preset) },
             onDismiss = { wallpaperOpen = false },
+            onOpenPremium = onOpenPremium,
             extra = {
                 TextButton(onClick = {
                     AppSettings.setChatWallpaperPresetFor(chatId, null)

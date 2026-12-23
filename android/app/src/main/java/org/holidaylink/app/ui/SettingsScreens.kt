@@ -66,9 +66,11 @@ import androidx.compose.material.icons.filled.Palette
 import androidx.compose.material.icons.filled.RadioButtonChecked
 import androidx.compose.material.icons.filled.Schedule
 import androidx.compose.material.icons.filled.Storage
+import androidx.compose.material.icons.filled.SupportAgent
 import androidx.compose.material.icons.filled.TextFields
 import androidx.compose.material.icons.filled.Timer
 import androidx.compose.material.icons.filled.VerifiedUser
+import androidx.compose.material.icons.filled.WorkspacePremium
 import androidx.compose.material3.AlertDialog
 import androidx.compose.material3.Button
 import androidx.compose.material3.ButtonDefaults
@@ -249,11 +251,15 @@ fun SettingsHub(
             )
             Spacer(Modifier.width(16.dp))
             Column(Modifier.weight(1f)) {
-                Text(
-                    me?.displayName?.takeIf { it.isNotBlank() } ?: "Your profile",
-                    style = MaterialTheme.typography.titleLarge,
-                    fontWeight = FontWeight.Bold
-                )
+                Row(verticalAlignment = Alignment.CenterVertically) {
+                    NameText(
+                        uid = FirebaseBackend.uid,
+                        text = me?.displayName?.takeIf { it.isNotBlank() } ?: "Your profile",
+                        style = MaterialTheme.typography.titleLarge,
+                        fontWeight = FontWeight.Bold
+                    )
+                    PremiumMark(FirebaseBackend.uid, 18.dp)
+                }
                 Text(
                     me?.username?.takeIf { it.isNotBlank() }?.let { "@$it" }
                         ?: me?.phone?.let { org.holidaylink.app.phone.PhoneNumbers.mask(it) }
@@ -268,6 +274,7 @@ fun SettingsHub(
         }
 
         SettingsSection("Account") {
+            SettingsNavRow("HolidayLink Premium", Icons.Default.WorkspacePremium, "Themes, effects, uploads and more", onClick = { onOpen(SettingsRoute.Premium) })
             SettingsNavRow("Accounts", Icons.Default.Person, "Add or switch HolidayLink accounts", onClick = { onOpen(SettingsRoute.Accounts) })
             SettingsNavRow("Profile", Icons.Default.Person, "Name, photo and About", onClick = { onOpen(SettingsRoute.Profile) })
             SettingsNavRow("Privacy", Icons.Default.Lock, "Last seen, photo, About, status", onClick = { onOpen(SettingsRoute.Privacy) })
@@ -291,6 +298,7 @@ fun SettingsHub(
             SettingsNavRow("App updates", Icons.Default.CloudDownload, "Download new versions in-app", onClick = { onOpen(SettingsRoute.Update) })
             SettingsNavRow("About HolidayLink", Icons.Default.Info, "Version and what's new", onClick = { onOpen(SettingsRoute.About) })
             SettingsNavRow("Help", Icons.Default.Info, "Get help using HolidayLink", onClick = { onOpen(SettingsRoute.Help) })
+            SettingsNavRow("Help & support", Icons.Default.SupportAgent, "Premium members get priority replies", onClick = { onOpen(SettingsRoute.Support) })
             SettingsNavRow("Terms of service", Icons.Default.Info, onClick = { onOpen(SettingsRoute.Terms) })
             SettingsNavRow("Privacy policy", Icons.Default.Lock, onClick = { onOpen(SettingsRoute.PrivacyPolicy) })
         }
@@ -405,6 +413,7 @@ fun PrivacyScreen(api: Api, onBack: () -> Unit, onOpenHiddenChats: () -> Unit = 
 
     var picker by remember { mutableStateOf<Pair<String, Audience>?>(null) }
     var statusPicker by remember { mutableStateOf(false) }
+    var statusExceptPicker by remember { mutableStateOf(false) }
     var phonePicker by remember { mutableStateOf(false) }
     var peoplePicker by remember { mutableStateOf(false) }
 
@@ -488,7 +497,11 @@ fun PrivacyScreen(api: Api, onBack: () -> Unit, onOpenHiddenChats: () -> Unit = 
                     SettingsValueRow(
                         "Who can see my status updates",
                         Icons.Default.Phone,
-                        current.status.label
+                        when (current.status) {
+                            StatusAudience.FRIENDS_EXCEPT ->
+                                if (current.statusExclude.isEmpty()) "Friends except..." else "Friends except (${current.statusExclude.size})"
+                            else -> current.status.label
+                        }
                     ) { statusPicker = true }
                 }
 
@@ -618,17 +631,41 @@ fun PrivacyScreen(api: Api, onBack: () -> Unit, onOpenHiddenChats: () -> Unit = 
             selected = base.status,
             label = { it.label },
             onSelect = { chosen ->
-                push(base.copy(status = chosen))
                 statusPicker = false
+                if (chosen == StatusAudience.FRIENDS_EXCEPT) {
+                    statusExceptPicker = true
+                } else {
+                    push(base.copy(status = chosen))
+                }
             },
             onDismiss = { statusPicker = false }
+        )
+    }
+
+    if (statusExceptPicker) {
+        val base = settings ?: PrivacySettings()
+        PeoplePickerDialog(
+            initial = base.statusExclude.toSet(),
+            title = "Friends who can't see my status",
+            emptyText = "You have no friends to exclude yet. Start a chat first, then choose who can't see your status.",
+            onDone = { ids ->
+                statusExceptPicker = false
+                push(base.copy(status = StatusAudience.FRIENDS_EXCEPT, statusExclude = ids.toList()))
+            },
+            onDismiss = { statusExceptPicker = false }
         )
     }
 }
 
 /** Pick which of your chat partners may see your phone number. */
 @Composable
-private fun PeoplePickerDialog(initial: Set<String>, onDone: (Set<String>) -> Unit, onDismiss: () -> Unit) {
+private fun PeoplePickerDialog(
+    initial: Set<String>,
+    onDone: (Set<String>) -> Unit,
+    onDismiss: () -> Unit,
+    title: String = "Share my number with",
+    emptyText: String = "You have no chats yet. Start a chat first, then choose who can see your number."
+) {
     var people by remember { mutableStateOf<List<org.holidaylink.app.net.User>>(emptyList()) }
     var loading by remember { mutableStateOf(true) }
     var chosen by remember { mutableStateOf(initial) }
@@ -644,11 +681,11 @@ private fun PeoplePickerDialog(initial: Set<String>, onDone: (Set<String>) -> Un
     }
     androidx.compose.material3.AlertDialog(
         onDismissRequest = onDismiss,
-        title = { Text("Share my number with") },
+        title = { Text(title) },
         text = {
             when {
                 loading -> Text("Loadingâ€¦")
-                people.isEmpty() -> Text("You have no chats yet. Start a chat first, then choose who can see your number.")
+                people.isEmpty() -> Text(emptyText)
                 else -> androidx.compose.foundation.lazy.LazyColumn(Modifier.heightIn(max = 360.dp)) {
                     items(people, key = { it.id }) { person ->
                         Row(
@@ -1250,7 +1287,7 @@ fun NotificationsSettingsScreen(api: Api, onBack: () -> Unit) {
 // ==================================================================== appearance
 
 @Composable
-fun AppearanceScreen(onBack: () -> Unit) {
+fun AppearanceScreen(onBack: () -> Unit, onOpenPremium: () -> Unit = {}) {
     val context = LocalContext.current
     val scope = rememberCoroutineScope()
     val snackbar = remember { SnackbarHostState() }
@@ -1345,7 +1382,7 @@ fun AppearanceScreen(onBack: () -> Unit) {
             }
 
             SettingsSection("Chat theme") {
-                ChatThemePicker(settings.chatTheme) { id ->
+                ChatThemePicker(settings.chatTheme, onOpenPremium = onOpenPremium) { id ->
                     AppSettings.setChatTheme(id)
                     scope.launch { snackbar.showSnackbar("Chat theme updated.") }
                 }
@@ -1483,6 +1520,7 @@ fun AppearanceScreen(onBack: () -> Unit) {
             title = "Chat backgrounds",
             onPick = { preset -> AppSettings.setChatWallpaperPreset(preset) },
             onDismiss = { wallpaperGallery = false },
+            onOpenPremium = onOpenPremium,
             extra = {
                 Text(
                     "This background is used inside your chats and groups. A single chat can " +

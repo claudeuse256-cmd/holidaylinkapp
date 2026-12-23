@@ -97,7 +97,8 @@ fun GroupInfoScreen(
     onBack: () -> Unit,
     onOpenUser: (User) -> Unit,
     onLeft: () -> Unit,
-    onScheduled: () -> Unit = {}
+    onScheduled: () -> Unit = {},
+    onOpenPremium: () -> Unit = {}
 ) {
     val context = LocalContext.current
     val scope = rememberCoroutineScope()
@@ -364,7 +365,8 @@ fun GroupInfoScreen(
                     chatId = chat.id,
                     chatLabel = g?.name ?: chat.title.orEmpty(),
                     onOpenScheduled = onScheduled,
-                    showWallpaper = false
+                    showWallpaper = false,
+                    onOpenPremium = onOpenPremium
                 )
 
                 // ---- admin permissions ----
@@ -502,6 +504,7 @@ fun GroupInfoScreen(
             title = "Group background",
             onPick = { preset -> AppSettings.setChatWallpaperPresetFor(chat.id, preset) },
             onDismiss = { wallpaperOpen = false },
+            onOpenPremium = onOpenPremium,
             extra = {
                 TextButton(onClick = {
                     AppSettings.setChatWallpaperPresetFor(chat.id, null)

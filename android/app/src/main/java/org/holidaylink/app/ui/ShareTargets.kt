@@ -116,7 +116,7 @@ private suspend fun sendSharedFiles(context: Context, chatId: String): Boolean {
         (items[0].mime.startsWith("image/") || items[0].mime.startsWith("video/"))
     items.forEachIndexed { index, shared ->
         val info = MediaPicker.inspect(context, shared.uri)
-        if (info.sizeBytes > MediaPicker.maxAttachmentBytes) {
+        if (info.sizeBytes > MediaPicker.attachmentLimitBytes()) {
             ok = false
             return@forEachIndexed
         }

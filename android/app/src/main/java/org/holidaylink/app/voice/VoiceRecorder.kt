@@ -23,7 +23,11 @@ data class VoiceClip(
  * user's gallery unless they explicitly send it. Requires RECORD_AUDIO, which the UI requests
  * at the moment the user taps the microphone rather than at startup.
  */
-class VoiceRecorder(private val context: Context) {
+class VoiceRecorder(
+    private val context: Context,
+    /** Maximum length: 60s keeps the Firestore blob under the 1 MiB document limit; Premium goes to 5 min. */
+    private val maxDurationMs: Long = 60_000L
+) {
 
     private var recorder: MediaRecorder? = null
     private var outputFile: File? = null
@@ -67,9 +71,6 @@ class VoiceRecorder(private val context: Context) {
     val isRecording: Boolean get() = recorder != null
     var paused: Boolean = false
         private set
-
-    /** Maximum length: 60s keeps the Firestore blob under the 1 MiB document limit. */
-    private val maxDurationMs = 60_000L
 
     fun start(): Boolean {
         if (recorder != null) return true

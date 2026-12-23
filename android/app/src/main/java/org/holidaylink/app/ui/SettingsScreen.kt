@@ -14,6 +14,7 @@ import org.holidaylink.app.net.Me
 enum class SettingsRoute {
     Profile,
     Accounts,
+    Premium,
     Privacy,
     Security,
     Blocked,
@@ -29,6 +30,7 @@ enum class SettingsRoute {
     Update,
     About,
     Help,
+    Support,
     Terms,
     PrivacyPolicy,
     HiddenChats
@@ -62,7 +64,10 @@ fun SettingsHost(
             )
 
         SettingsRoute.Profile ->
-            MyProfileScreen(api = api, onBack = onBack)
+            MyProfileScreen(api = api, onBack = onBack, onOpenPremium = { onOpenRoute(SettingsRoute.Premium) })
+
+        SettingsRoute.Premium ->
+            SubscriptionScreen(onBack = onBack, initialPhone = me?.phone.orEmpty())
 
         SettingsRoute.Privacy ->
             PrivacyScreen(
@@ -85,10 +90,10 @@ fun SettingsHost(
             NotificationsSettingsScreen(api = api, onBack = onBack)
 
         SettingsRoute.Appearance ->
-            AppearanceScreen(onBack = onBack)
+            AppearanceScreen(onBack = onBack, onOpenPremium = { onOpenRoute(SettingsRoute.Premium) })
 
         SettingsRoute.AppIcon ->
-            AppIconScreen(onBack = onBack)
+            AppIconScreen(onBack = onBack, onOpenPremium = { onOpenRoute(SettingsRoute.Premium) })
 
         SettingsRoute.Animations ->
             AnimationsScreen(onBack = onBack)
@@ -120,6 +125,9 @@ fun SettingsHost(
                 body = HELP_TEXT,
                 onBack = onBack
             )
+
+        SettingsRoute.Support ->
+            SupportScreen(onBack = onBack)
 
         SettingsRoute.Terms ->
             SimpleInfoScreen(

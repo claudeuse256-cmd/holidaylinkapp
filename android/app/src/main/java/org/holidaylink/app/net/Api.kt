@@ -39,16 +39,29 @@ enum class Audience(val wire: String, val label: String) {
     }
 }
 
-/** Status/Stories has extra rules beyond the three standard audiences. */
+/**
+ * Who can see my status updates. Public is the default and reaches everyone on HolidayLink;
+ * Friends only limits it to people you chat with; Friends except hides it from chosen friends.
+ */
 enum class StatusAudience(val wire: String, val label: String) {
-    EVERYONE("everyone", "Everyone"),
-    CONTACTS("contacts", "My contacts"),
-    CONTACTS_EXCEPT("contacts_except", "My contacts except..."),
-    ONLY_SHARE_WITH("only_share_with", "Only share with...");
+    PUBLIC("public", "Public"),
+    FRIENDS("contacts", "Friends only"),
+    FRIENDS_EXCEPT("contacts_except", "Friends except...");
+
+    val detail: String
+        get() = when (this) {
+            PUBLIC -> "Everyone on HolidayLink can see"
+            FRIENDS -> "Only people you chat with can see"
+            FRIENDS_EXCEPT -> "Friends you pick can't see"
+        }
 
     companion object {
-        fun from(wire: String?): StatusAudience =
-            entries.firstOrNull { it.wire == wire } ?: CONTACTS
+        fun from(wire: String?): StatusAudience = when (wire) {
+            "contacts", "friends" -> FRIENDS
+            "contacts_except" -> FRIENDS_EXCEPT
+            // "public", "everyone" and anything older or unknown default to Public.
+            else -> PUBLIC
+        }
     }
 }
 
@@ -226,7 +239,7 @@ data class PrivacySettings(
     val lastSeen: Audience = Audience.EVERYONE,
     val profilePhoto: Audience = Audience.EVERYONE,
     val about: Audience = Audience.EVERYONE,
-    val status: StatusAudience = StatusAudience.CONTACTS,
+    val status: StatusAudience = StatusAudience.PUBLIC,
     val readReceipts: Boolean = true,
     val typingIndicators: Boolean = true,
     val groupInvites: Audience = Audience.EVERYONE,
@@ -287,7 +300,11 @@ data class StatusUpdate(
 	    val mentionGroupNames: List<String> = emptyList(),
 	    /** Bundled animated sticker IDs overlaid on the status media. */
 	    val stickerIds: List<String> = emptyList(),
-	    val musicUrl: String? = null
+	    val musicUrl: String? = null,
+	    /** Audience chosen when the update was posted: public | contacts | contacts_except. */
+	    val audience: String = "contacts",
+	    /** UIDs that may not see this update (Friends except). */
+	    val excludedUserIds: List<String> = emptyList()
 	)
 
 data class DeviceSession(

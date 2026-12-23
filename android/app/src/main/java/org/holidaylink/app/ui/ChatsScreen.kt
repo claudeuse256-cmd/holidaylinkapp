@@ -1086,8 +1086,9 @@ private fun ChatRow(
                             .background(brush)
                     )
                 } else {
-                    Text(
-                        title,
+                    NameText(
+                        uid = chat.peer?.id,
+                        text = title,
                         style = MaterialTheme.typography.bodyLarge,
                         fontWeight = if (unread) {
                             FontWeight.Bold
@@ -1103,6 +1104,7 @@ private fun ChatRow(
                     )
 
                     VerifiedMark(chat.peer?.id)
+                    PremiumMark(chat.peer?.id)
                 }
 
                 if (chat.kind == "group") {

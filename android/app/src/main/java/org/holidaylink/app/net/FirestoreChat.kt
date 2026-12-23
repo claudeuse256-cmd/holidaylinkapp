@@ -337,7 +337,13 @@ object FirestoreChat {
          */
         val pending: Boolean = false,
         /** Bot inline keyboard as JSON (`inline_keyboard`), written by the bot API. */
-        val markup: String? = null
+        val markup: String? = null,
+        /** Status id this message mentions (tapping the card opens that status). */
+        val statusId: String? = null,
+        /** True when the message is a WhatsApp-style "mentioned you in their status" card. */
+        val statusMention: Boolean = false,
+        val mentionedUsername: String? = null,
+        val mentionedGroup: String? = null
     )
 
     fun messagesFlow(chatId: String): Flow<List<ChatMessage>> = callbackFlow {
@@ -373,7 +379,11 @@ object FirestoreChat {
                             callStatus = d.getString("callStatus"),
                             callSeconds = d.getLong("callSeconds"),
                             pending = d.metadata.hasPendingWrites(),
-                            markup = d.getString("markup")
+                            markup = d.getString("markup"),
+                            statusId = d.getString("statusId"),
+                            statusMention = d.getBoolean("statusMention") == true,
+                            mentionedUsername = d.getString("mentionedUsername"),
+                            mentionedGroup = d.getString("mentionedGroup")
                         )
                     } ?: emptyList()
                     trySend(rows)

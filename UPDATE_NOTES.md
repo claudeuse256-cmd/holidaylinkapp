@@ -1,6 +1,12 @@
 # HolidayLink 2.4.8
 
 ## What's new
+- Status privacy: updates are Public by default so everyone on HolidayLink can see them. You can switch to Friends only or Friends except... and pick the friends who can't see, from the status screen or Settings > Privacy.
+- Status screen and viewer refreshed WhatsApp-style: Recent updates and Viewed updates, an audience pill under My status, tap left or right to move between updates, and private replies.
+- My status now shows an eye icon with "Seen by N". Tap it and the viewers sheet peeks up from the bottom; tap its header to expand it and tap outside to close.
+- Mentions work like WhatsApp: nothing about a mention is shown on the status itself. The mentioned person or group gets a tappable card in their chat that opens that status.
+- Video trimming now shows a white playhead line on the filmstrip that moves with the preview; tap the strip to jump there.
+- Premium plans with extra perks, including 5-minute voice statuses and a premium badge.
 - User typing name display in group
 - Motion-style sticker packs: added Orangoutang, OwledDidi, SnappyCrab, and UtyaDuck packs with in-chat pack picker.
 - App updates: checks for new releases on open, shows updates immediately, and requires updating after 24 hours from release.

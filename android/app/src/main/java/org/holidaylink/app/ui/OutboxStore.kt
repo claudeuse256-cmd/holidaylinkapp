@@ -115,8 +115,8 @@ object OutboxStore {
                     url = Imgbb.uploadJpeg(jpeg) { p -> update(chatId, item.localId) { it.copy(progress = p) } }
                     withContext(Dispatchers.IO) { MediaCache.seed(ctx, url, jpeg, "jpg") }
                 } else {
-                    if (prepared.length() > MediaPicker.maxAttachmentBytes) {
-                        throw ApiException("That file is too large (max 200 MB).")
+                    if (prepared.length() > MediaPicker.attachmentLimitBytes()) {
+                        throw ApiException("That file is too large (max ${MediaPicker.attachmentLimitLabel()}).")
                     }
                     val name = item.fileName ?: "File"
                     val mime = item.mimeType.ifBlank { Cloudinary.mimeOf(name) }

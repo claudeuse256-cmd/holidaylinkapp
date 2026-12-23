@@ -6,6 +6,7 @@ import androidx.compose.ui.Modifier
 import androidx.compose.ui.draw.drawBehind
 import androidx.compose.ui.geometry.Offset
 import androidx.compose.ui.geometry.Size
+import androidx.compose.ui.graphics.Brush
 import androidx.compose.ui.graphics.Color
 import androidx.compose.ui.graphics.StrokeCap
 import androidx.compose.ui.graphics.drawscope.Stroke
@@ -74,11 +75,21 @@ fun Modifier.segmentedStatusRing(
     newColor: Color = Color(0xFF25D366),
     seenColor: Color = Color(0xFF9AA0A6)
 ): Modifier = drawBehind {
-    val flags = StatusRings.segmentsOf(userId)
-    if (flags.isEmpty()) return@drawBehind
     val stroke = strokeWidth.toPx()
     val topLeft = Offset(stroke / 2f, stroke / 2f)
     val arc = Size(size.width - stroke, size.height - stroke)
+    val flags = StatusRings.segmentsOf(userId)
+    if (flags.isEmpty()) {
+        // No active status, but a Premium member can still wear a gradient ring on their photo.
+        val premium = PremiumLooks.ringColors(PremiumLooks.ringOf(userId)) ?: return@drawBehind
+        drawArc(
+            brush = Brush.sweepGradient(premium),
+            startAngle = 0f, sweepAngle = 360f, useCenter = false,
+            topLeft = topLeft, size = arc, style = Stroke(width = stroke)
+        )
+        return@drawBehind
+    }
+    val premium = PremiumLooks.ringColors(PremiumLooks.ringOf(userId))
     val count = flags.size
     if (count == 1) {
         drawArc(
@@ -98,5 +109,12 @@ fun Modifier.segmentedStatusRing(
                 style = Stroke(width = stroke, cap = StrokeCap.Butt)
             )
         }
+    }
+    if (premium != null) {
+        drawArc(
+            brush = Brush.sweepGradient(premium),
+            startAngle = 0f, sweepAngle = 360f, useCenter = false,
+            topLeft = topLeft, size = arc, style = Stroke(width = stroke)
+        )
     }
 }

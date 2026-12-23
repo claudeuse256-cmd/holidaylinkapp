@@ -66,6 +66,8 @@ data class SettingsSnapshot(
     val tabAnimation: String = "slide",
     /** Colours of the message bubbles: a preset id or "custom:RRGGBB" (see ui/ChatThemes). */
     val chatTheme: String = "default",
+    /** Premium splash screen style shown while the app opens (see ui/SplashStyles). */
+    val splashStyle: String = "default",
     /** Chats that must be unlocked biometrically every time they are opened. */
     val lockedChats: Map<String, Boolean> = emptyMap(),
     val scheduledMessages: List<ScheduledMessage> = emptyList(),
@@ -159,6 +161,7 @@ object AppSettings {
         const val TRANSITION = "set.transition"
         const val TAB_ANIMATION = "set.tabAnimation"
         const val CHAT_THEME = "set.chatTheme"
+        const val SPLASH_STYLE = "set.splashStyle"
         const val LOCKED_CHATS = "set.lockedChats"
         const val SCHEDULED = "set.scheduled"
         const val DL_PHOTOS = "set.dlPhotos"
@@ -215,6 +218,7 @@ object AppSettings {
             transitionStyle = p.getString(K.TRANSITION, "none") ?: "none",
             tabAnimation = p.getString(K.TAB_ANIMATION, "slide") ?: "slide",
             chatTheme = p.getString(K.CHAT_THEME, "default") ?: "default",
+            splashStyle = p.getString(K.SPLASH_STYLE, "default") ?: "default",
             lockedChats = decodeMuted(p.getString(K.LOCKED_CHATS, "").orEmpty()),
             scheduledMessages = decodeScheduled(p.getString(K.SCHEDULED, "").orEmpty()),
             autoDownloadPhotos = enumOrDefault(p.getString(K.DL_PHOTOS, null), AutoDownload.WIFI_ONLY),
@@ -489,6 +493,11 @@ object AppSettings {
 
     fun setChatTheme(value: String) {
         prefs.edit().putString(K.CHAT_THEME, value).apply()
+        commit()
+    }
+
+    fun setSplashStyle(value: String) {
+        prefs.edit().putString(K.SPLASH_STYLE, value).apply()
         commit()
     }
 

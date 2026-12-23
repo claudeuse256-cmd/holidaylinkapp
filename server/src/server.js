@@ -17,6 +17,7 @@ import { mountLinks } from './links.js';
 import { mountPreview } from './preview.js';
 import { mountDiscover } from './discover.js';
 import { mountPapers } from './papers.js';
+import { mountMonetise } from './monetise.js';
 
 /**
  * HolidayLink OTP service (v3).
@@ -868,8 +869,24 @@ function cloudinaryConfigured() {
 
 // Largest single attachment (video, audio, document). It is streamed to a temporary file and
 // sent to Cloudinary in chunks, so it never has to fit in this server's memory.
+// Premium accounts get a higher ceiling.
 const MEDIA_MAX_BYTES = 200 * 1024 * 1024;
+const MEDIA_PREMIUM_MAX_BYTES = 500 * 1024 * 1024;
 const CLOUDINARY_CHUNK_BYTES = 20 * 1024 * 1024;
+
+/** Upload ceiling for an account: premium (or developer) accounts get the higher limit. */
+async function mediaLimitFor(uid) {
+  try {
+    const snap = await db().collection('users').doc(String(uid || '')).get();
+    const u = snap.data() || {};
+    const now = Date.now();
+    const premium = u.premiumLifetime === true || u.premiumDeveloper === true || Number(u.premiumUntil || 0) > now;
+    if (premium) return MEDIA_PREMIUM_MAX_BYTES;
+    const dev = await db().collection('devAccounts').doc(String(uid || '')).get().catch(() => null);
+    if (dev && dev.exists) return MEDIA_PREMIUM_MAX_BYTES;
+  } catch { /* fall through to the normal limit */ }
+  return MEDIA_MAX_BYTES;
+}
 
 /** Writes the request body to a temp file, refusing anything over [maxBytes]. */
 async function saveBodyToTemp(req, maxBytes) {
@@ -962,9 +979,11 @@ app.post('/media/upload', async (req, res) => {
 
   const rawName = String(req.header('X-Filename') || 'upload').replace(/[^\w.\- ]+/g, '_').slice(0, 120) || 'upload';
   const mimeType = String(req.header('X-Content-Type') || 'application/octet-stream').slice(0, 120);
+  const maxBytes = await mediaLimitFor(user.uid);
+  const limitMb = Math.round(maxBytes / (1024 * 1024));
   let saved = null;
   try {
-    saved = await saveBodyToTemp(req, MEDIA_MAX_BYTES);
+    saved = await saveBodyToTemp(req, maxBytes);
     if (saved.size === 0) {
       return res.status(400).json({ error: 'EMPTY_UPLOAD', message: 'The file was empty.' });
     }
@@ -979,7 +998,7 @@ app.post('/media/upload', async (req, res) => {
     });
   } catch (err) {
     if (err?.code === 'TOO_LARGE') {
-      return res.status(413).json({ error: 'TOO_LARGE', message: 'That file is too large to upload (200 MB maximum).' });
+      return res.status(413).json({ error: 'TOO_LARGE', message: `That file is too large to upload (${limitMb} MB maximum).` });
     }
     if (err?.code === 'CLOUDINARY_LIMIT') {
       return res.status(413).json({
@@ -1258,6 +1277,7 @@ const adminApi = mountAdmin(app, { admin, db, pushToUser, normalizePhone });
 mountAdminApi(app);
 mountReleases(app, { db, guard: adminApi.guard });
 mountPapers(app, { db, guard: adminApi.guard });
+mountMonetise(app, { db, guard: adminApi.guard, admin, normalizePhone });
 mountLinks(app, { admin, db, verifyBearer });
 mountPreview(app, { verifyBearer });
 mountDiscover(app, { admin, db, verifyBearer });

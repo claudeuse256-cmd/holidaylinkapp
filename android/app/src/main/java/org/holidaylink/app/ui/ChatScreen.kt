@@ -65,6 +65,7 @@ import androidx.compose.material.icons.filled.AttachFile
 import androidx.compose.material.icons.filled.AutoAwesome
 import androidx.compose.material.icons.filled.Block
 import androidx.compose.material.icons.filled.Call
+import androidx.compose.material.icons.filled.Campaign
 import androidx.compose.material.icons.filled.Close
 import androidx.compose.material.icons.filled.Delete
 import androidx.compose.material.icons.filled.Download
@@ -93,6 +94,7 @@ import androidx.compose.material.icons.filled.Timer
 import androidx.compose.material.icons.filled.Videocam
 import androidx.compose.material.icons.filled.Star
 import androidx.compose.material.icons.filled.StarBorder
+import androidx.compose.material.icons.filled.Visibility
 import androidx.compose.material.icons.filled.VisibilityOff
 import androidx.compose.material3.AlertDialog
 import androidx.compose.material3.CircularProgressIndicator
@@ -206,7 +208,10 @@ fun ChatScreen(
     onOpenGroupInfo: (ChatItem) -> Unit,
     onStartCall: (User, String) -> Unit,
     initialStatusReply: StatusUpdate? = null,
-    onOpenStatus: (String) -> Unit = {}
+    onOpenStatus: (String) -> Unit = {},
+    onOpenPremium: () -> Unit = {},
+    /** Tapping a "mentioned you in their status" card opens that status in the viewer. */
+    onOpenStatusMention: (String) -> Unit = {}
 ) {
     val context = LocalContext.current
     val appContext = context.applicationContext
@@ -1040,8 +1045,15 @@ fun ChatScreen(
                         Spacer(Modifier.width(10.dp))
                         Column {
                             Row(verticalAlignment = Alignment.CenterVertically) {
-                                Text(title, style = MaterialTheme.typography.titleMedium, maxLines = 1)
+                                NameText(
+                                    uid = chat.peer?.id,
+                                    text = title,
+                                    style = MaterialTheme.typography.titleMedium,
+                                    maxLines = 1,
+                                    overflow = TextOverflow.Ellipsis
+                                )
                                 VerifiedMark(chat.peer?.id)
+                                PremiumMark(chat.peer?.id)
                             }
                             if (peerTyping) {
                                 Row(verticalAlignment = Alignment.CenterVertically) {
@@ -1361,6 +1373,7 @@ fun ChatScreen(
                                     scope.launch { listState.animateScrollToItem(i) }
                                 }
                             },
+                            onOpenStatusMention = onOpenStatusMention,
                             onReact = { emoji ->
                                 val reacted = message.reactions[emoji]?.contains(uid) == true
                                 scope.launch {
@@ -1686,7 +1699,8 @@ fun ChatScreen(
                         snackbar.showSnackbar((it as? ApiException)?.message ?: "Sticker not sent. Check your connection and try again.")
                     }
                 }
-            }
+            },
+            onOpenPremium = onOpenPremium
         )
     }
 
@@ -1860,6 +1874,80 @@ private fun MessageInfoDialog(
 
 // ------------------------------------------------------------------ bubbles
 
+/** WhatsApp-style status mention card: the mention lands in the chat, nothing shows in the status. */
+@Composable
+private fun ChatStatusMentionCard(
+    message: FirestoreChat.ChatMessage,
+    mine: Boolean,
+    onOpen: () -> Unit
+) {
+    val primary = MaterialTheme.colorScheme.primary
+    val group = message.mentionedGroup?.takeIf { it.isNotBlank() }
+    val title = when {
+        mine && group != null -> "You mentioned $group in your status"
+        mine -> "You mentioned them in your status"
+        group != null -> "Mentioned $group in their status"
+        else -> "Mentioned you in their status"
+    }
+    Column(
+        Modifier
+            .fillMaxWidth()
+            .clip(RoundedCornerShape(12.dp))
+            .background(primary.copy(alpha = 0.12f))
+            .clickable(onClick = onOpen)
+            .padding(10.dp)
+    ) {
+        Row(verticalAlignment = Alignment.CenterVertically) {
+            Box(
+                Modifier.size(36.dp).clip(CircleShape).background(primary.copy(alpha = 0.18f)),
+                contentAlignment = Alignment.Center
+            ) {
+                Icon(Icons.Default.Campaign, null, tint = primary, modifier = Modifier.size(20.dp))
+            }
+            Spacer(Modifier.width(10.dp))
+            Column(Modifier.weight(1f)) {
+                Text(
+                    title,
+                    style = MaterialTheme.typography.labelLarge,
+                    fontWeight = FontWeight.SemiBold,
+                    color = primary,
+                    maxLines = 2,
+                    overflow = TextOverflow.Ellipsis
+                )
+                val preview = message.replyToBody?.takeIf { it.isNotBlank() }
+                if (preview != null) {
+                    Text(
+                        preview,
+                        style = MaterialTheme.typography.bodySmall,
+                        color = MaterialTheme.colorScheme.onSurfaceVariant,
+                        maxLines = 2,
+                        overflow = TextOverflow.Ellipsis
+                    )
+                }
+            }
+        }
+        Spacer(Modifier.height(8.dp))
+        Row(
+            Modifier
+                .fillMaxWidth()
+                .clip(RoundedCornerShape(50))
+                .background(primary)
+                .padding(horizontal = 12.dp, vertical = 7.dp),
+            horizontalArrangement = Arrangement.Center,
+            verticalAlignment = Alignment.CenterVertically
+        ) {
+            Icon(Icons.Default.Visibility, null, tint = Color.White, modifier = Modifier.size(16.dp))
+            Spacer(Modifier.width(6.dp))
+            Text(
+                "View status",
+                color = Color.White,
+                style = MaterialTheme.typography.labelLarge,
+                fontWeight = FontWeight.SemiBold
+            )
+        }
+    }
+}
+
 @Composable
 @OptIn(ExperimentalFoundationApi::class)
 private fun FsMessageBubble(
@@ -1872,6 +1960,7 @@ private fun FsMessageBubble(
     onOpenImage: (String) -> Unit,
     onReact: (String) -> Unit,
     onJumpTo: (String) -> Unit,
+    onOpenStatusMention: (String) -> Unit = {},
     onOpenViewOnce: (FirestoreChat.ChatMessage) -> Unit,
     onSwipeReply: () -> Unit = {},
     receipts: Boolean = true,
@@ -1945,6 +2034,7 @@ private fun FsMessageBubble(
             horizontalAlignment = if (mine) Alignment.End else Alignment.Start
         ) {
         val isStickerMessage = message.type == "sticker" && !message.imageUrl.isNullOrBlank()
+        val isStatusMention = message.statusMention && !message.statusId.isNullOrBlank()
         Box(
             Modifier
                 .widthIn(max = 300.dp)
@@ -1998,7 +2088,7 @@ private fun FsMessageBubble(
                         }
                     }
                 }
-                if (message.replyToBody != null) {
+                if (message.replyToBody != null && !isStatusMention) {
                     Row(
                         Modifier.fillMaxWidth().padding(bottom = 6.dp)
                             .clip(RoundedCornerShape(8.dp))
@@ -2024,7 +2114,9 @@ private fun FsMessageBubble(
                     ViewOnceRow(mine = mine, onOpen = { onOpenViewOnce(message) })
                 } else if (message.type == "sticker" && !message.imageUrl.isNullOrBlank()) {
                     val stickerUrl = message.imageUrl.orEmpty()
-                    if (stickerUrl.startsWith("http") && !stickerUrl.substringBefore('?').endsWith(".json", true)) {
+                    // Uploaded Lottie stickers (admin packs) are served from the sticker file route.
+                    val isLottieFile = stickerUrl.contains("/monetise/stickers/file/")
+                    if (stickerUrl.startsWith("http") && !isLottieFile && !stickerUrl.substringBefore('?').endsWith(".json", true)) {
                         // A sticker the sender made from a picture.
                         RemoteImage(
                             url = stickerUrl,
@@ -2085,11 +2177,19 @@ private fun FsMessageBubble(
                         }
                         Spacer(Modifier.height(6.dp))
                     }
-                    if (message.text.isNotBlank()) {
-                        Text(linkify(message.text, if (mine) textColor else MaterialTheme.colorScheme.primary), style = MaterialTheme.typography.bodyMedium, color = textColor)
+                    if (isStatusMention) {
+                        ChatStatusMentionCard(
+                            message = message,
+                            mine = mine,
+                            onOpen = { message.statusId?.let(onOpenStatusMention) }
+                        )
+                    } else {
+                        if (message.text.isNotBlank()) {
+                            Text(linkify(message.text, if (mine) textColor else MaterialTheme.colorScheme.primary), style = MaterialTheme.typography.bodyMedium, color = textColor)
+                        }
+                        BotButtons(message.markup, myUid, message.senderId, message.id)
+                        LinkPreviewCard(message.text)
                     }
-                    BotButtons(message.markup, myUid, message.senderId, message.id)
-                    LinkPreviewCard(message.text)
                 }
             }
         }

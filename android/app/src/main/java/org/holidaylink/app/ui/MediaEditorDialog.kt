@@ -135,6 +135,9 @@ fun MediaEditorDialog(
     var trimStart by remember { mutableLongStateOf(0L) }
     var trimEnd by remember { mutableLongStateOf(0L) }
     var duration by remember { mutableLongStateOf(0L) }
+    // Live playback position of the preview, drawn as the playhead line on the trim strip.
+    var videoPositionMs by remember { mutableLongStateOf(0L) }
+    var videoSeekMs by remember { mutableStateOf<Long?>(null) }
     var preparing by remember { mutableStateOf(false) }
 
     // Editor "tool mode": only one of these is active at a time, and nothing draws or
@@ -462,7 +465,14 @@ fun MediaEditorDialog(
                         }
                     }
                     isVideo -> {
-                        EditorVideoPreview(file, trimStart, trimEnd)
+                        EditorVideoPreview(
+                            file = file,
+                            trimStartMs = trimStart,
+                            trimEndMs = trimEnd,
+                            seekRequest = videoSeekMs,
+                            onSeekHandled = { videoSeekMs = null },
+                            onPosition = { videoPositionMs = it }
+                        )
 
                         Canvas(Modifier.fillMaxSize().pointerInput(tool) {
                             if (tool == EditorTool.DRAW) detectDragGestures(
@@ -582,7 +592,13 @@ fun MediaEditorDialog(
                         file = file,
                         durationMs = duration,
                         trimStartMs = trimStart,
-                        trimEndMs = trimEnd
+                        trimEndMs = trimEnd,
+                        playheadMs = videoPositionMs,
+                        onSeek = { target ->
+                            val clamped = target.coerceIn(trimStart, trimEnd.coerceAtLeast(trimStart))
+                            videoPositionMs = clamped
+                            videoSeekMs = clamped
+                        }
                     ) { start, end ->
                         trimStart = start
                         trimEnd = end
@@ -1143,12 +1159,22 @@ private fun TextOverlayEditorDialog(
 }
 
 @Composable
-private fun EditorVideoPreview(file: File, trimStartMs: Long, trimEndMs: Long) {
+private fun EditorVideoPreview(
+    file: File,
+    trimStartMs: Long,
+    trimEndMs: Long,
+    seekRequest: Long? = null,
+    onSeekHandled: () -> Unit = {},
+    onPosition: (Long) -> Unit = {}
+) {
     val scheme = MaterialTheme.colorScheme
     var videoView by remember { mutableStateOf<android.widget.VideoView?>(null) }
     var playing by remember { mutableStateOf(false) }
     val startNow = rememberUpdatedState(trimStartMs)
     val endNow = rememberUpdatedState(trimEndMs)
+    val seekNow = rememberUpdatedState(seekRequest)
+    val seekHandledNow = rememberUpdatedState(onSeekHandled)
+    val positionNow = rememberUpdatedState(onPosition)
     val ready = remember { booleanArrayOf(false) }
 
     DisposableEffect(file) {
@@ -1164,6 +1190,7 @@ private fun EditorVideoPreview(file: File, trimStartMs: Long, trimEndMs: Long) {
     LaunchedEffect(file) {
         var lastStart = startNow.value
         var holdUntil = 0L
+        var handledSeek: Long? = null
         while (true) {
             delay(70)
             runCatching {
@@ -1173,24 +1200,46 @@ private fun EditorVideoPreview(file: File, trimStartMs: Long, trimEndMs: Long) {
                 val end = endNow.value
                 val startMoved = start != lastStart
                 lastStart = start
-                if (!playing) {
-                    if (startMoved && end > start) v.seekTo(start.toInt())
+                val now = System.currentTimeMillis()
+                val requested = seekNow.value
+                if (requested == null) {
+                    handledSeek = null
+                } else if (requested != handledSeek) {
+                    // Tapping the strip jumps there and resumes playback from that frame.
+                    handledSeek = requested
+                    holdUntil = now + 220L
+                    v.seekTo(requested.toInt())
+                    positionNow.value(requested)
+                    if (!playing) playing = true
+                    v.start()
+                    seekHandledNow.value()
                     return@runCatching
                 }
-                val now = System.currentTimeMillis()
+                if (!playing) {
+                    if (startMoved && end > start) v.seekTo(start.toInt())
+                    positionNow.value(if (startMoved && end > start) start else v.currentPosition.toLong().coerceAtLeast(0L))
+                    return@runCatching
+                }
                 if (now < holdUntil) return@runCatching
                 val pos = v.currentPosition.toLong()
                 val total = v.duration.toLong()
                 if (end > start && (pos >= end || startMoved)) {
                     v.seekTo(start.toInt())
                     holdUntil = now + 220L
+                    positionNow.value(start)
                 } else if (pos < start - 250L) {
                     v.seekTo(start.toInt())
                     holdUntil = now + 220L
+                    positionNow.value(start)
+                } else {
+                    positionNow.value(pos.coerceAtLeast(0L))
                 }
                 if (!v.isPlaying) {
                     // The player can sit paused at the end of the file instead of looping.
-                    if (total > 0 && pos >= total - 120L) v.seekTo(start.toInt())
+                    if (total > 0 && pos >= total - 120L) {
+                        v.seekTo(start.toInt())
+                        positionNow.value(start)
+                    }
                     v.start()
                 }
             }
@@ -1304,6 +1353,8 @@ private fun TrimFilmstrip(
     durationMs: Long,
     trimStartMs: Long,
     trimEndMs: Long,
+    playheadMs: Long = 0L,
+    onSeek: (Long) -> Unit = {},
     onChange: (Long, Long) -> Unit
 ) {
     val scheme = MaterialTheme.colorScheme
@@ -1365,10 +1416,25 @@ private fun TrimFilmstrip(
             .fillMaxWidth()
             .height(48.dp)
             .onSizeChanged { widthHolder[0] = it.width.toFloat() }
+            .pointerInput(Unit) {
+                detectTapGestures { pos ->
+                    val s = latest
+                    if (s.durationMs > 0L && size.width > 0) {
+                        val frac = (pos.x / size.width.toFloat()).coerceIn(0f, 1f)
+                        // Taps in the dimmed areas outside the selection are ignored.
+                        val startF = s.startMs.toFloat() / s.durationMs
+                        val endF = s.endMs.toFloat() / s.durationMs
+                        if (frac >= startF - 0.02f && frac <= endF + 0.02f) {
+                            onSeek((frac * s.durationMs).toLong())
+                        }
+                    }
+                }
+            }
     ) {
         val widthPx = constraints.maxWidth.toFloat()
         val startFraction = if (durationMs > 0L) (trimStartMs.toFloat() / durationMs).coerceIn(0f, 1f) else 0f
         val endFraction = if (durationMs > 0L) (trimEndMs.toFloat() / durationMs).coerceIn(0f, 1f) else 1f
+        val playheadFraction = if (durationMs > 0L) (playheadMs.toFloat() / durationMs).coerceIn(0f, 1f) else 0f
 
         Row(Modifier.fillMaxSize()) {
             frames.forEach { bmp ->
@@ -1424,6 +1490,33 @@ private fun TrimFilmstrip(
                             }
                         )
                     }
+            )
+        }
+
+        // Playhead: a white vertical line that follows the preview playback across the strip.
+        if (durationMs > 0L) {
+            val lineCenterPx = playheadFraction * widthPx
+            val backingPx = with(density) { 6.dp.toPx() }
+            val linePx = with(density) { 2.5.dp.toPx() }
+            Box(
+                Modifier
+                    .align(Alignment.CenterStart)
+                    .fillMaxHeight()
+                    .offset {
+                        IntOffset((lineCenterPx - backingPx / 2f).coerceIn(0f, (widthPx - backingPx).coerceAtLeast(0f)).toInt(), 0)
+                    }
+                    .width(6.dp)
+                    .background(Color.Black.copy(alpha = 0.4f))
+            )
+            Box(
+                Modifier
+                    .align(Alignment.CenterStart)
+                    .fillMaxHeight()
+                    .offset {
+                        IntOffset((lineCenterPx - linePx / 2f).coerceIn(0f, (widthPx - linePx).coerceAtLeast(0f)).toInt(), 0)
+                    }
+                    .width(2.5.dp)
+                    .background(Color.White)
             )
         }
 

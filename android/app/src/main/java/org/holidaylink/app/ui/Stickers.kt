@@ -1,15 +1,27 @@
 package org.holidaylink.app.ui
 
 import android.content.Context
+import androidx.compose.foundation.ExperimentalFoundationApi
+import androidx.compose.foundation.background
 import androidx.compose.foundation.clickable
+import androidx.compose.foundation.combinedClickable
+import androidx.compose.foundation.layout.Box
 import androidx.compose.foundation.layout.Column
 import androidx.compose.foundation.layout.size
 import androidx.compose.foundation.layout.padding
+import androidx.compose.foundation.shape.CircleShape
+import androidx.compose.material.icons.Icons
+import androidx.compose.material.icons.filled.Lock
+import androidx.compose.material.icons.filled.Star
+import androidx.compose.material3.Icon
 import androidx.compose.runtime.Composable
 import androidx.compose.runtime.getValue
 import androidx.compose.runtime.remember
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
+import androidx.compose.ui.draw.alpha
+import androidx.compose.ui.draw.clip
+import androidx.compose.ui.graphics.Color
 import androidx.compose.ui.layout.ContentScale
 import androidx.compose.ui.platform.LocalContext
 import androidx.compose.ui.unit.Dp
@@ -23,6 +35,7 @@ import com.airbnb.lottie.compose.LottieCompositionSpec
 import com.airbnb.lottie.compose.LottieConstants
 import com.airbnb.lottie.compose.animateLottieCompositionAsState
 import com.airbnb.lottie.compose.rememberLottieComposition
+import org.holidaylink.app.net.StickerConfig
 
 data class StickerPackDef(
     val id: String,
@@ -187,7 +200,38 @@ fun StickerRef(
     )
 }
 
-/** A small sticker in a grid that the user can tap to send. */
+/** Sticker packs uploaded by the admin and served by the HolidayLink server. */
+fun remoteStickerPacks(remote: StickerConfig?): List<StickerPackDef> =
+    remote?.packs.orEmpty().map { pack ->
+        StickerPackDef(
+            id = pack.id,
+            title = pack.title.ifBlank { "Stickers" },
+            stickers = pack.stickers.map { s ->
+                StickerDef(
+                    ref = s.url,
+                    title = s.title.ifBlank { s.file.removeSuffix(".json").replace('_', ' ') }
+                )
+            }
+        )
+    }
+
+/** Resolves any sticker reference (bundled or uploaded) into a [StickerDef] for the favourites grid. */
+fun resolveSticker(context: Context, ref: String, remote: StickerConfig?): StickerDef? {
+    if (ref.isBlank()) return null
+    if (ref.startsWith("http", true)) {
+        val pack = remote?.packs?.firstOrNull { p -> p.stickers.any { it.url == ref } } ?: return null
+        val s = pack.stickers.firstOrNull { it.url == ref } ?: return null
+        return StickerDef(ref = s.url, title = s.title.ifBlank { pack.title })
+    }
+    val bundled = StickerCatalog.find(context, ref)
+    if (bundled != null) return bundled
+    val rawName = stickerRawName(ref) ?: return StickerDef(ref = ref, title = ref, assetPath = stickerAssetPath(ref))
+    val resId = context.resources.getIdentifier(rawName, "raw", context.packageName).takeIf { it != 0 }
+    return StickerDef(ref = ref, title = rawName.replace('_', ' '), resId = resId)
+}
+
+/** A small sticker in a grid that the user can tap to send (long-press to favourite, lock when premium). */
+@OptIn(ExperimentalFoundationApi::class)
 @Composable
 fun StickerItem(
     title: String,
@@ -196,21 +240,53 @@ fun StickerItem(
     url: String? = null,
     resId: Int? = null,
     assetPath: String? = null,
-    onPick: (String) -> Unit
+    locked: Boolean = false,
+    favourite: Boolean = false,
+    onPick: (String) -> Unit,
+    onLongPress: (() -> Unit)? = null,
+    onLocked: (() -> Unit)? = null
 ) {
     val sendRef = ref ?: url ?: stickerId?.let { normalizeStickerRef(it) } ?: return
-    Column(
+    Box(
         Modifier
             .size(92.dp)
             .padding(3.dp)
-            .clickable { onPick(sendRef) },
-        horizontalAlignment = Alignment.CenterHorizontally
+            .combinedClickable(
+                onClick = { if (locked) onLocked?.invoke() else onPick(sendRef) },
+                onLongClick = { if (locked) onLocked?.invoke() else onLongPress?.invoke() }
+            ),
+        contentAlignment = Alignment.Center
     ) {
         AnimatedSticker(
             url = if (assetPath == null) (url ?: sendRef) else null,
             assetPath = assetPath ?: stickerAssetPath(sendRef),
             resId = resId,
-            size = 68.dp
+            size = 68.dp,
+            modifier = if (locked) Modifier.alpha(0.4f) else Modifier
         )
+        if (locked) {
+            Box(
+                Modifier
+                    .size(26.dp)
+                    .clip(CircleShape)
+                    .background(Color(0xCC15102B)),
+                contentAlignment = Alignment.Center
+            ) {
+                Icon(
+                    Icons.Default.Lock,
+                    contentDescription = "Premium sticker",
+                    tint = Color(0xFFF5C443),
+                    modifier = Modifier.size(15.dp)
+                )
+            }
+        }
+        if (favourite) {
+            Icon(
+                Icons.Default.Star,
+                contentDescription = "In Favourites",
+                tint = Color(0xFFF5C443),
+                modifier = Modifier.align(Alignment.TopEnd).padding(3.dp).size(15.dp)
+            )
+        }
     }
 }

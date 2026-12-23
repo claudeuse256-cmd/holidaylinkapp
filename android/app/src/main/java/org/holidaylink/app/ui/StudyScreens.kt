@@ -817,7 +817,7 @@ fun PapersScreen(api: Api, onBack: () -> Unit) {
                     append(label)
                     if (started.amount > 0) append(" (${started.currency} ${started.amount})")
                 }
-                // Stay in the app: PesaJet sends the payment prompt to the phone, and the
+                // Stay in the app: the mobile money payment prompt goes to the phone, and the
                 // polling effect below unlocks the paper the moment the prompt is approved.
                 paymentMessage = "Check your phone and approve the payment prompt. Stay in the app — this page unlocks itself once the payment goes through."
                 verifyDialogOpen = started.reference.isNotBlank()
@@ -962,8 +962,8 @@ fun PapersScreen(api: Api, onBack: () -> Unit) {
             text = {
                 Column(verticalArrangement = Arrangement.spacedBy(8.dp)) {
                     Text(
-                        if (pendingUnlockPaperId != null) "Enter the mobile money number to pay for this paper with PesaJet."
-                        else "Enter the mobile money number to use for PesaJet payment."
+                        if (pendingUnlockPaperId != null) "Enter the mobile money number to pay for this paper."
+                        else "Enter the mobile money number to use for this payment."
                     )
                     OutlinedTextField(
                         value = phoneInput,
@@ -1016,11 +1016,11 @@ fun PapersScreen(api: Api, onBack: () -> Unit) {
                     Row(verticalAlignment = Alignment.CenterVertically, horizontalArrangement = Arrangement.spacedBy(8.dp)) {
                         CircularProgressIndicator(Modifier.size(16.dp), strokeWidth = 2.dp)
                         Text(
-                            if (pendingPaymentLabel.isNotBlank()) pendingPaymentLabel else "PesaJet payment",
+                            if (pendingPaymentLabel.isNotBlank()) pendingPaymentLabel else "Mobile money payment",
                             fontWeight = FontWeight.Bold
                         )
                     }
-                    Text("Approve the mobile money prompt on your phone. This page unlocks the paper automatically once PesaJet approves it — you don't need to leave the app.")
+                    Text("Approve the mobile money prompt on your phone. This page unlocks the paper automatically once the payment goes through — you don't need to leave the app.")
                     if (paymentMessage.isNotBlank()) {
                         Text(paymentMessage, color = MaterialTheme.colorScheme.onSurfaceVariant, style = MaterialTheme.typography.bodySmall)
                     }
@@ -1120,7 +1120,7 @@ fun PapersScreen(api: Api, onBack: () -> Unit) {
                                         onClick = { startPaymentFor(null, "Unlock all papers") },
                                         enabled = !paymentBusy
                                     ) {
-                                        Text(if (paymentBusy && pendingPaymentLabel.contains("all papers", true)) "Please wait..." else "Unlock all papers with PesaJet")
+                                        Text(if (paymentBusy && pendingPaymentLabel.contains("all papers", true)) "Please wait..." else "Unlock all papers by mobile money")
                                     }
                                     if (pendingReference.isNotBlank()) {
                                         OutlinedButton(onClick = { verifyDialogOpen = true }, enabled = !paymentBusy) { Text("Verify") }

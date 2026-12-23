@@ -19,6 +19,7 @@ import androidx.compose.material3.Surface
 import androidx.compose.material3.Text
 import androidx.compose.runtime.Composable
 import androidx.compose.runtime.LaunchedEffect
+import androidx.compose.runtime.collectAsState
 import androidx.compose.runtime.getValue
 import androidx.compose.runtime.mutableStateOf
 import androidx.compose.runtime.remember
@@ -33,6 +34,7 @@ import com.google.firebase.firestore.FirebaseFirestore
 import kotlinx.coroutines.channels.awaitClose
 import kotlinx.coroutines.flow.Flow
 import kotlinx.coroutines.flow.callbackFlow
+import org.holidaylink.app.net.MonetiseStore
 
 /** Fires whenever the other person's user document changes (online dot, last seen), so presence never lags. */
 fun peerDocChanges(uid: String): Flow<Unit> = callbackFlow {
@@ -67,7 +69,17 @@ fun VerifiedLine(uid: String?) {
 @Composable
 fun ConversationStarter(peerId: String?, onSticker: (String) -> Unit) {
     val context = LocalContext.current
-    val sticker = remember { runCatching { StickerCatalog.packs(context).flatMap { it.stickers }.randomOrNull() }.getOrNull() }
+    val status by MonetiseStore.status.collectAsState()
+    val stickers by MonetiseStore.stickers.collectAsState()
+    val sticker = remember(status, stickers) {
+        val premium = status?.premiumActive() == true
+        runCatching {
+            StickerCatalog.packs(context)
+                .flatMap { it.stickers }
+                .filter { premium || !MonetiseStore.isLocked(it.ref) }
+                .randomOrNull()
+        }.getOrNull()
+    }
     var verified by remember(peerId) { mutableStateOf(peerId?.let { VerifiedCache.peek(it) }) }
     LaunchedEffect(peerId) { if (!peerId.isNullOrBlank() && verified == null) verified = VerifiedCache.load(peerId) }
     var sent by remember { mutableStateOf(false) }

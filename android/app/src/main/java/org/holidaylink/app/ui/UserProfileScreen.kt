@@ -29,6 +29,7 @@ import androidx.compose.material.icons.automirrored.filled.Message
 import androidx.compose.material.icons.filled.AlternateEmail
 import androidx.compose.material.icons.filled.Block
 import androidx.compose.material.icons.filled.Call
+import androidx.compose.material.icons.filled.CardGiftcard
 import androidx.compose.material.icons.filled.ContentCopy
 import androidx.compose.material.icons.filled.Info
 import androidx.compose.material.icons.filled.Notifications
@@ -89,7 +90,8 @@ fun UserProfileScreen(
     onBack: () -> Unit,
     onOpenChat: (User) -> Unit,
     onStartCall: (User, String) -> Unit,
-    onOpenScheduled: (String, String) -> Unit = { _, _ -> }
+    onOpenScheduled: (String, String) -> Unit = { _, _ -> },
+    onOpenPremium: () -> Unit = {}
 ) {
     val context = androidx.compose.ui.platform.LocalContext.current
     val scope = rememberCoroutineScope()
@@ -121,6 +123,7 @@ fun UserProfileScreen(
     var busy by remember { mutableStateOf(false) }
     var viewerUrl by remember { mutableStateOf<String?>(null) }
     var muted by remember { mutableStateOf(false) }
+    var giftOpen by remember { mutableStateOf(false) }
 
     suspend fun reload() {
         try {
@@ -251,6 +254,7 @@ fun UserProfileScreen(
                     onAvatar = { shown.avatarUrl?.takeIf { it.isNotBlank() }?.let { viewerUrl = it } }
                 )
                 VerifiedLine(shown.id)
+                PremiumLine(shown.id)
 
                 // Three round actions, Telegram-style, centred under the photo.
                 Row(
@@ -374,8 +378,21 @@ fun UserProfileScreen(
                 ChatExtrasSection(
                     chatId = chatId,
                     chatLabel = shown.displayName,
-                    onOpenScheduled = { onOpenScheduled(chatId, shown.displayName) }
+                    onOpenScheduled = { onOpenScheduled(chatId, shown.displayName) },
+                    onOpenPremium = onOpenPremium
                 )
+
+                if (!blocked && !shown.blockedByThem) {
+                    Spacer(Modifier.height(18.dp))
+                    SettingsSection("Premium") {
+                        SettingsNavRow(
+                            title = "Gift HolidayLink Premium",
+                            icon = Icons.Default.CardGiftcard,
+                            subtitle = "Send ${shown.displayName} Premium as a gift",
+                            onClick = { giftOpen = true }
+                        )
+                    }
+                }
 
                 Spacer(Modifier.height(18.dp))
                 SettingsSection("Safety") {
@@ -469,6 +486,19 @@ fun UserProfileScreen(
     viewerUrl?.let { url ->
         PhotoViewer(url = url, title = shown?.displayName.orEmpty(), onDismiss = { viewerUrl = null })
     }
+
+    if (giftOpen && shown != null) {
+        GiftPremiumDialog(
+            toUid = shown.id,
+            toName = shown.displayName,
+            initialPhone = shown.phone.orEmpty(),
+            onDismiss = { giftOpen = false },
+            onGifted = {
+                giftOpen = false
+                scope.launch { snackbar.showSnackbar("Premium gift sent to ${shown.displayName}.") }
+            }
+        )
+    }
 }
 
 /** Telegram-style header: tinted band, large photo, name, handle and presence. */
@@ -507,12 +537,16 @@ private fun ProfileHero(
                 Avatar(name = name, photo = avatarUrl, size = 104.dp, onClick = onAvatar, statusUserId = userId)
                 Spacer(Modifier.height(12.dp))
             }
-            Text(
-                name,
-                style = MaterialTheme.typography.headlineSmall,
-                fontWeight = FontWeight.Bold,
-                textAlign = TextAlign.Center
-            )
+            Row(verticalAlignment = Alignment.CenterVertically) {
+                NameText(
+                    uid = userId,
+                    text = name,
+                    style = MaterialTheme.typography.headlineSmall,
+                    fontWeight = FontWeight.Bold,
+                    textAlign = TextAlign.Center
+                )
+                PremiumMark(userId, 20.dp)
+            }
             if (!username.isNullOrBlank()) {
                 Spacer(Modifier.height(2.dp))
                 Text(

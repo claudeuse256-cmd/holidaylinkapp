@@ -44,6 +44,7 @@ import androidx.compose.material3.Text
 import androidx.compose.runtime.Composable
 import androidx.compose.runtime.DisposableEffect
 import androidx.compose.runtime.LaunchedEffect
+import androidx.compose.runtime.collectAsState
 import androidx.compose.runtime.getValue
 import androidx.compose.runtime.mutableStateOf
 import androidx.compose.runtime.produceState
@@ -68,6 +69,7 @@ import kotlinx.coroutines.withContext
 import org.holidaylink.app.media.MediaPicker
 import org.holidaylink.app.net.Cloudinary
 import org.holidaylink.app.net.FirebaseBackend
+import org.holidaylink.app.net.MonetiseStore
 import org.holidaylink.app.net.Imgbb
 import java.io.File
 import java.util.concurrent.ConcurrentHashMap
@@ -271,7 +273,9 @@ private fun toLandscapeBanner(bytes: ByteArray): ByteArray {
     return stream.toByteArray()
 }
 
-private suspend fun uploadLiveBanner(context: Context, uri: Uri, mime: String): String = withContext(Dispatchers.IO) {
+private suspend fun uploadLiveBanner(context: Context, uri: Uri, mime: String, premium: Boolean): String = withContext(Dispatchers.IO) {
+    val maxMs = if (premium) 60_000L else 15_000L
+    val maxBytes = (if (premium) 100L else 30L) * 1024 * 1024
     if (mime.startsWith("video/")) {
         val retriever = MediaMetadataRetriever()
         val ms = try {
@@ -280,14 +284,14 @@ private suspend fun uploadLiveBanner(context: Context, uri: Uri, mime: String): 
         } finally {
             runCatching { retriever.release() }
         }
-        if (ms > 15_000L) throw IllegalStateException("A live banner can be up to 15 seconds.")
+        if (ms > maxMs) throw IllegalStateException("A live banner can be up to ${maxMs / 1000} seconds.")
     }
     val file = File(context.cacheDir, "banner_${System.currentTimeMillis()}." + if (mime == "image/gif") "gif" else "mp4")
     context.contentResolver.openInputStream(uri)?.use { input -> file.outputStream().use { input.copyTo(it) } }
         ?: throw IllegalStateException("That file couldn't be read.")
-    if (file.length() > 30L * 1024 * 1024) {
+    if (file.length() > maxBytes) {
         file.delete()
-        throw IllegalStateException("That file is too large (30 MB at most).")
+        throw IllegalStateException("That file is too large (${maxBytes / (1024 * 1024)} MB at most).")
     }
     try {
         Cloudinary.uploadFile(context, file, file.name, mime.ifBlank { "video/mp4" })
@@ -302,36 +306,44 @@ private suspend fun uploadLiveBanner(context: Context, uri: Uri, mime: String): 
  */
 @SuppressLint("ComposableNaming")
 @Composable
-fun ProfileBannerHeader(avatar: @Composable () -> Unit) {
+fun ProfileBannerHeader(onOpenPremium: () -> Unit = {}, avatar: @Composable () -> Unit) {
     val context = LocalContext.current
     val scope = rememberCoroutineScope()
     val uid = FirebaseBackend.uid
+    val status by MonetiseStore.status.collectAsState()
+    val premium = status?.premiumActive() == true
     var url by remember { mutableStateOf(uid?.let { BannerCache.known(it) }) }
     var busy by remember { mutableStateOf(false) }
     var message by remember { mutableStateOf("") }
+    var lockedLive by remember { mutableStateOf(false) }
     LaunchedEffect(uid) { if (uid != null) url = BannerCache.refresh(uid) }
     val picker = rememberLauncherForActivityResult(ActivityResultContracts.PickVisualMedia()) { uri ->
         if (uri != null && uid != null) {
-            busy = true
-            message = ""
-            scope.launch {
-                runCatching {
-                    val mime = context.contentResolver.getType(uri).orEmpty()
-                    val link = if (mime.startsWith("video/") || mime == "image/gif") {
-                        uploadLiveBanner(context, uri, mime)
-                    } else {
-                        val bytes = MediaPicker.imageJpegBytes(context, uri) ?: error("That image couldn't be read.")
-                        Imgbb.uploadJpeg(withContext(Dispatchers.IO) { toLandscapeBanner(bytes) })
+            val mime = context.contentResolver.getType(uri).orEmpty()
+            val live = mime.startsWith("video/") || mime == "image/gif"
+            if (live && !premium) {
+                lockedLive = true
+            } else {
+                busy = true
+                message = ""
+                scope.launch {
+                    runCatching {
+                        val link = if (live) {
+                            uploadLiveBanner(context, uri, mime, premium)
+                        } else {
+                            val bytes = MediaPicker.imageJpegBytes(context, uri) ?: error("That image couldn't be read.")
+                            Imgbb.uploadJpeg(withContext(Dispatchers.IO) { toLandscapeBanner(bytes) })
+                        }
+                        FirebaseBackend.db.collection("users").document(uid).update("bannerUrl", link).await()
+                        link
+                    }.onSuccess { link ->
+                        BannerCache.remember(uid, link)
+                        url = link
+                    }.onFailure { error ->
+                        message = error.message?.takeIf { it.length < 90 } ?: "We couldn't save the banner. Check your internet and try again."
                     }
-                    FirebaseBackend.db.collection("users").document(uid).update("bannerUrl", link).await()
-                    link
-                }.onSuccess { link ->
-                    BannerCache.remember(uid, link)
-                    url = link
-                }.onFailure { error ->
-                    message = error.message?.takeIf { it.length < 90 } ?: "We couldn't save the banner. Check your internet and try again."
+                    busy = false
                 }
-                busy = false
             }
         }
     }
@@ -350,7 +362,11 @@ fun ProfileBannerHeader(avatar: @Composable () -> Unit) {
                     Column(horizontalAlignment = Alignment.CenterHorizontally) {
                         Icon(Icons.Default.AddPhotoAlternate, null, Modifier.size(36.dp), tint = MaterialTheme.colorScheme.onSurfaceVariant)
                         Text("Add a banner", style = MaterialTheme.typography.labelLarge, color = MaterialTheme.colorScheme.onSurfaceVariant)
-                        Text("A photo or a short live video (up to 15 s)", style = MaterialTheme.typography.bodySmall, color = MaterialTheme.colorScheme.onSurfaceVariant)
+                        Text(
+                            "A photo, or a live video (up to ${if (premium) "60 s" else "15 s"})",
+                            style = MaterialTheme.typography.bodySmall,
+                            color = MaterialTheme.colorScheme.onSurfaceVariant
+                        )
                     }
                 }
                 Box(
@@ -380,5 +396,13 @@ fun ProfileBannerHeader(avatar: @Composable () -> Unit) {
         }
         Spacer(Modifier.height(68.dp))
         if (message.isNotBlank()) Text(message, color = MaterialTheme.colorScheme.error, style = MaterialTheme.typography.bodySmall)
+    }
+    if (lockedLive) {
+        PremiumLockDialog(
+            title = "Live banner is a Premium feature",
+            body = "Animated GIF and video profile banners are part of HolidayLink Premium. Get Premium to unlock them.",
+            onDismiss = { lockedLive = false },
+            onOpenPremium = { lockedLive = false; onOpenPremium() }
+        )
     }
 }

@@ -9,6 +9,10 @@ import androidx.compose.material.icons.filled.Edit
 import androidx.compose.material.icons.filled.Favorite
 import androidx.compose.material.icons.filled.FavoriteBorder
 import androidx.compose.material.icons.filled.KeyboardArrowDown
+import androidx.compose.material.icons.filled.KeyboardArrowUp
+import androidx.compose.material.icons.filled.Groups
+import androidx.compose.material.icons.filled.Lock
+import androidx.compose.material.icons.filled.Public
 import androidx.compose.material.icons.filled.MoreVert
 import androidx.compose.material.icons.filled.Visibility
 import androidx.compose.material.icons.filled.Delete
@@ -39,6 +43,7 @@ import androidx.compose.foundation.layout.fillMaxHeight
 import androidx.compose.foundation.layout.fillMaxSize
 import androidx.compose.foundation.layout.fillMaxWidth
 import androidx.compose.foundation.layout.height
+import androidx.compose.foundation.layout.heightIn
 import androidx.compose.foundation.layout.padding
 import androidx.compose.foundation.layout.size
 import androidx.compose.foundation.layout.width
@@ -116,8 +121,15 @@ import org.holidaylink.app.net.MediaCache
 import org.holidaylink.app.net.Imgbb
 import org.holidaylink.app.net.ApiException
 import org.holidaylink.app.net.Cloudinary
+import org.holidaylink.app.net.FirestorePrefs
 import org.holidaylink.app.net.Me
+import org.holidaylink.app.net.PrivacySettings
+import org.holidaylink.app.net.StatusAudience
 import org.holidaylink.app.net.StatusUpdate
+import org.holidaylink.app.net.User
+import androidx.compose.animation.core.animateFloatAsState
+import androidx.compose.animation.core.tween
+import kotlinx.coroutines.flow.first
 
 /** A photo or video picked from the in-app gallery grid, waiting to go through the editor. */
 private data class PendingStatusMedia(val file: File, val kind: String)
@@ -161,8 +173,7 @@ private fun StatusSectionTitle(title: String) {
 
 /** Avatar with a ring made of one arc per update, name, and when the latest one was posted. */
 @Composable
-private fun StatusPersonRow(person: StatusPerson, meId: String?, onClick: () -> Unit) {
-    val mentionsMe = meId != null && person.updates.any { meId in it.mentionUserIds }
+private fun StatusPersonRow(person: StatusPerson, onClick: () -> Unit) {
     Row(
         Modifier.fillMaxWidth().clickable(onClick = onClick).padding(horizontal = 16.dp, vertical = 8.dp),
         verticalAlignment = Alignment.CenterVertically
@@ -174,9 +185,9 @@ private fun StatusPersonRow(person: StatusPerson, meId: String?, onClick: () -> 
         Column(Modifier.weight(1f)) {
             Text(person.name, style = MaterialTheme.typography.titleMedium, fontWeight = FontWeight.SemiBold, maxLines = 1)
             Text(
-                (if (mentionsMe) "Mentioned you · " else "") + statusTimeLabel(person.updates.last().createdAt),
+                statusTimeLabel(person.updates.last().createdAt),
                 style = MaterialTheme.typography.bodyMedium,
-                color = if (mentionsMe) MaterialTheme.colorScheme.primary else MaterialTheme.colorScheme.onSurfaceVariant
+                color = MaterialTheme.colorScheme.onSurfaceVariant
             )
         }
     }
@@ -197,12 +208,10 @@ fun StatusScreen(
     onBack: () -> Unit = {},
     /** Open a direct chat with the status author when someone replies to a status. */
     onReply: ((StatusUpdate) -> Unit)? = null,
-    /** Open a mentioned profile from a status update. */
-    onOpenProfile: ((String) -> Unit)? = null,
-    /** Open a mentioned person/group chat. */
-    onOpenMention: ((userId: String?, groupChatId: String?, label: String) -> Unit)? = null,
     /** Open this person's status straight away (tapping their picture in a chat). */
     initialUserId: String? = null,
+    /** Open this exact update straight away (tapping a status mention in a chat). */
+    initialStatusId: String? = null,
     /** Something shared from another app: opens straight in the editor / text box. */
     sharedUri: android.net.Uri? = null,
     sharedIsVideo: Boolean = false,
@@ -228,6 +237,10 @@ fun StatusScreen(
     var viewCounts by remember { mutableStateOf<Map<String, Int>>(emptyMap()) }
     var viewersFor by remember { mutableStateOf<StatusUpdate?>(null) }
     var confirmDelete by remember { mutableStateOf<StatusUpdate?>(null) }
+    // Who can see my status updates (Public by default, Friends only, Friends except...).
+    var statusAudienceOpen by remember { mutableStateOf(false) }
+    var statusPrivacy by remember { mutableStateOf<PrivacySettings?>(null) }
+    var privacyFriends by remember { mutableStateOf<List<User>>(emptyList()) }
     // Full-screen WhatsApp-style viewer.
     var viewerReels by remember { mutableStateOf<List<List<StatusUpdate>>>(emptyList()) }
     var viewerStart by remember { mutableIntStateOf(0) }
@@ -238,15 +251,33 @@ fun StatusScreen(
     var seenIds by remember { mutableStateOf(StatusSeen.ids(context)) }
     val scope = rememberCoroutineScope()
 
-    // Only updates from people the user chats with (plus their own) appear in the feed —
-    // statuses are a private circle, not a public broadcast.
+    // Public updates reach everyone on HolidayLink (except people the author excluded).
+    // Friends-only updates (and legacy ones without an audience) stay within people you chat with.
     var chatUsers by remember { mutableStateOf<Set<String>>(emptySet()) }
+    var chatUsersLoaded by remember { mutableStateOf(false) }
     LaunchedEffect(Unit) {
         val uid = FirebaseBackend.uid.orEmpty()
         runCatching {
             FirestoreChat.chatsFlow(uid).collect { rows ->
                 chatUsers = rows.filter { !it.isGroup }.mapNotNull { it.peerId }.toSet() + uid + PublicStatus.officialIds
+                chatUsersLoaded = true
             }
+        }
+    }
+
+    LaunchedEffect(Unit) {
+        runCatching { FirestorePrefs.loadPrivacy() }.onSuccess { statusPrivacy = it }
+    }
+
+    LaunchedEffect(statusAudienceOpen) {
+        if (!statusAudienceOpen) return@LaunchedEffect
+        runCatching { FirestorePrefs.loadPrivacy() }.onSuccess { statusPrivacy = it }
+        runCatching {
+            val uid = FirebaseBackend.uid.orEmpty()
+            val rows = FirestoreChat.chatsFlow(uid).first()
+            val ids = rows.filter { !it.isGroup }.mapNotNull { it.peerId }.distinct()
+            val resolved = FirestoreChat.resolvePeers(ids)
+            privacyFriends = ids.mapNotNull { resolved[it] }.sortedBy { it.displayName.lowercase() }
         }
     }
 
@@ -318,7 +349,17 @@ fun StatusScreen(
     }
 
     val selected = selectedUserId
-    val visible = statuses.filter { it.userId == me?.id || it.userId in chatUsers }
+    val visible = statuses.filter { s ->
+        val uid = me?.id
+        val excluded = uid != null && uid in s.excludedUserIds
+        when {
+            s.userId == uid -> true
+            s.userId in PublicStatus.officialIds -> true
+            s.audience == StatusAudience.PUBLIC.wire || s.audience == "everyone" -> !excluded
+            s.audience == StatusAudience.FRIENDS_EXCEPT.wire -> s.userId in chatUsers && !excluded
+            else -> s.userId in chatUsers
+        }
+    }
     val mine = visible.filter { it.userId == me?.id && (selected == null || selected == it.userId) }
     val others = visible.filter { it.userId != me?.id && (selected == null || selected == it.userId) }
 
@@ -344,7 +385,7 @@ fun StatusScreen(
     // last status finishes, the viewer rolls straight into the next person's reel (unseen
     // people first, then already-viewed ones), the way WhatsApp status does.
     val openViewer: (StatusUpdate) -> Unit = { tapped ->
-        val person = statuses.filter { it.userId == tapped.userId }.sortedByDescending { isoMillis(it.createdAt) }
+        val person = visible.filter { it.userId == tapped.userId }.sortedByDescending { isoMillis(it.createdAt) }
         viewerReels = if (tapped.userId == me?.id) {
             listOf(person)
         } else {
@@ -382,11 +423,27 @@ fun StatusScreen(
     var autoOpened by remember(initialUserId) { mutableStateOf(false) }
     LaunchedEffect(statuses, initialUserId) {
         if (initialUserId != null && !autoOpened) {
-            val theirs = statuses.filter { it.userId == initialUserId }.sortedByDescending { isoMillis(it.createdAt) }
+            val theirs = visible.filter { it.userId == initialUserId }.sortedByDescending { isoMillis(it.createdAt) }
             if (theirs.isNotEmpty()) {
                 autoOpened = true
                 openViewer(theirs.firstOrNull { it.id !in seenIds } ?: theirs.first())
             }
+        }
+    }
+
+    // Arrived from a status mention in a chat: open that exact update once it is loaded.
+    var autoOpenedStatus by remember(initialStatusId) { mutableStateOf(false) }
+    var statusMissingToast by remember(initialStatusId) { mutableStateOf(false) }
+    LaunchedEffect(statuses, loading, chatUsersLoaded, initialStatusId) {
+        val wanted = initialStatusId ?: return@LaunchedEffect
+        if (autoOpenedStatus || loading || !chatUsersLoaded) return@LaunchedEffect
+        val target = visible.firstOrNull { it.id == wanted }
+        autoOpenedStatus = true
+        if (target != null) {
+            openViewer(target)
+        } else if (!statusMissingToast) {
+            statusMissingToast = true
+            android.widget.Toast.makeText(context, "This status is no longer available.", android.widget.Toast.LENGTH_SHORT).show()
         }
     }
 
@@ -461,6 +518,7 @@ fun StatusScreen(
                 else -> LazyColumn(Modifier.fillMaxSize(), contentPadding = PaddingValues(bottom = 190.dp)) {
                     // ---- My status
                     item(key = "my-status") {
+                        Column {
                         Row(
                             Modifier
                                 .fillMaxWidth()
@@ -512,13 +570,59 @@ fun StatusScreen(
                                 }
                             }
                         }
+                        // Audience pill: shows who can see my updates and opens the privacy sheet.
+                        val audience = statusPrivacy?.status ?: StatusAudience.PUBLIC
+                        val excludedCount = statusPrivacy?.statusExclude?.size ?: 0
+                        val pillText = when {
+                            audience == StatusAudience.FRIENDS_EXCEPT && excludedCount > 0 -> "Friends except $excludedCount"
+                            else -> audience.label
+                        }
+                        Row(
+                            Modifier.fillMaxWidth().padding(start = 88.dp, end = 16.dp, bottom = 8.dp),
+                            verticalAlignment = Alignment.CenterVertically
+                        ) {
+                            Row(
+                                Modifier
+                                    .clip(RoundedCornerShape(50))
+                                    .background(MaterialTheme.colorScheme.surfaceContainerHigh)
+                                    .clickable { statusAudienceOpen = true }
+                                    .padding(start = 10.dp, end = 6.dp, top = 5.dp, bottom = 5.dp),
+                                verticalAlignment = Alignment.CenterVertically
+                            ) {
+                                Icon(
+                                    when (audience) {
+                                        StatusAudience.PUBLIC -> Icons.Default.Public
+                                        StatusAudience.FRIENDS -> Icons.Default.Groups
+                                        StatusAudience.FRIENDS_EXCEPT -> Icons.Default.Lock
+                                    },
+                                    null,
+                                    modifier = Modifier.size(13.dp),
+                                    tint = MaterialTheme.colorScheme.onSurfaceVariant
+                                )
+                                Spacer(Modifier.width(5.dp))
+                                Text(
+                                    "$pillText · ${audience.detail}",
+                                    style = MaterialTheme.typography.labelSmall,
+                                    color = MaterialTheme.colorScheme.onSurfaceVariant,
+                                    maxLines = 1,
+                                    overflow = TextOverflow.Ellipsis
+                                )
+                                Icon(
+                                    Icons.Default.KeyboardArrowDown,
+                                    null,
+                                    modifier = Modifier.size(15.dp),
+                                    tint = MaterialTheme.colorScheme.onSurfaceVariant
+                                )
+                            }
+                        }
+                        }
                     }
 
                     // ---- Recent updates (new)
                     if (unseenPeople.isNotEmpty()) {
                         item(key = "recent-title") { StatusSectionTitle("Recent updates") }
                         items(unseenPeople, key = { "recent-" + it.userId }) { person ->
-                            StatusPersonRow(person, me?.id) {
+                            StatusPersonRow(person) {
                                 openViewer(person.updates.firstOrNull { it.id !in seenIds } ?: person.updates.first())
                             }
                         }
@@ -529,7 +633,7 @@ fun StatusScreen(
                         item(key = "viewed-title") { StatusSectionTitle("Viewed updates") }
                         val shownSeen = if (showAllViewed || seenPeople.size <= 4) seenPeople else seenPeople.take(4)
                         items(shownSeen, key = { "viewed-" + it.userId }) { person ->
-                            StatusPersonRow(person, me?.id) { openViewer(person.updates.first()) }
+                            StatusPersonRow(person) { openViewer(person.updates.first()) }
                         }
                         if (!showAllViewed && seenPeople.size > 4) {
                             item(key = "viewed-more") {
@@ -778,8 +882,6 @@ fun StatusScreen(
         )
     }
 
-    viewersFor?.let { StatusViewersSheet(status = it, onDismiss = { viewersFor = null }) }
-
     if (viewerOpen && viewerReels.isNotEmpty()) {
         StatusViewer(
             reels = viewerReels,
@@ -797,11 +899,32 @@ fun StatusScreen(
             onViewers = { viewersFor = it },
             onDismiss = {
                 viewerOpen = false
-                if (autoOpened) onBack()
+                if (autoOpened || autoOpenedStatus) onBack()
             },
-            onReply = { status -> onReply?.invoke(status) },
-            onOpenProfile = onOpenProfile,
-            onOpenMention = onOpenMention
+            onReply = { status -> onReply?.invoke(status) }
+        )
+    }
+
+    // Composed after the viewer so its own window sits on top of the full-screen reel.
+    viewersFor?.let { StatusViewersSheet(status = it, onDismiss = { viewersFor = null }) }
+
+    if (statusAudienceOpen) {
+        StatusAudienceSheet(
+            initial = statusPrivacy,
+            friends = privacyFriends,
+            onDismiss = { statusAudienceOpen = false },
+            onSave = { chosen, excluded ->
+                statusAudienceOpen = false
+                val base = statusPrivacy ?: PrivacySettings()
+                val next = base.copy(status = chosen, statusExclude = excluded)
+                statusPrivacy = next
+                scope.launch {
+                    runCatching { FirestorePrefs.savePrivacy(next) }
+                        .onFailure {
+                            android.widget.Toast.makeText(context, "Couldn't save that setting. Check your internet.", android.widget.Toast.LENGTH_SHORT).show()
+                        }
+                }
+            }
         )
     }
 }
@@ -814,9 +937,7 @@ private fun StatusRow(
 	    onOpen: () -> Unit,
 	    onDelete: () -> Unit,
 	    onViewers: () -> Unit,
-	    onReply: (() -> Unit)? = null,
-	    onOpenProfile: ((String) -> Unit)? = null,
-	    onOpenMention: ((userId: String?, groupChatId: String?, label: String) -> Unit)? = null
+	    onReply: (() -> Unit)? = null
 	) {
 	    Row(
 	        Modifier
@@ -858,8 +979,7 @@ private fun StatusRow(
 	                Spacer(Modifier.height(4.dp))
 	                Text(displayBody, style = MaterialTheme.typography.bodyMedium)
 	            }
-	            StatusMentionChipsRow(status = status, onOpenMention = onOpenMention, onOpenProfile = onOpenProfile)
-	            if (!status.mediaUrl.isNullOrBlank()) {
+	            if (!status.mediaUrl.isNullOrBlank() && status.kind != "voice") {
 	                Spacer(Modifier.height(8.dp))
 	                if (status.kind == "video") {
 	                    Row(
@@ -895,9 +1015,9 @@ private fun StatusRow(
 	                    )
 	                }
 	            }
-	            if (status.kind == "voice" && status.audioBlob != null) {
+	            if (status.kind == "voice" && (status.audioBlob != null || !status.mediaUrl.isNullOrBlank())) {
 	                Spacer(Modifier.height(8.dp))
-	                StatusVoice(status.audioBlob, status.durationMs)
+	                StatusVoice(blob = status.audioBlob, url = status.mediaUrl, durationMs = status.durationMs)
 	            }
             if (mine) {
                 Spacer(Modifier.height(4.dp))
@@ -921,24 +1041,28 @@ private fun StatusRow(
 	    }
 	}
 
-	/** Plays a voice status stored as a base64 blob on the document. Tapping the bar seeks without pausing. */
+	/** Plays a voice status from its base64 blob or, for long Premium clips, its URL. Tapping the bar seeks without pausing. */
 	@Composable
 	private fun StatusVoice(
-	    blob: String,
+	    blob: String?,
+	    url: String? = null,
 	    durationMs: Long,
 	    onProgress: (Float) -> Unit = {},
 	    onEnded: () -> Unit = {}
 	) {
-	    var playing by remember(blob) { mutableStateOf(false) }
-	    var prepared by remember(blob) { mutableStateOf(false) }
-	    val wantPlay = remember(blob) { booleanArrayOf(false) }
-	    var position by remember(blob) { mutableLongStateOf(0L) }
-	    var total by remember(blob) { mutableLongStateOf(durationMs.coerceAtLeast(0L)) }
-	    val player = remember(blob) { MediaPlayer() }
+	    val key = blob ?: url.orEmpty()
+	    var playing by remember(key) { mutableStateOf(false) }
+	    var prepared by remember(key) { mutableStateOf(false) }
+	    val wantPlay = remember(key) { booleanArrayOf(false) }
+	    var position by remember(key) { mutableLongStateOf(0L) }
+	    var total by remember(key) { mutableLongStateOf(durationMs.coerceAtLeast(0L)) }
+	    val player = remember(key) { MediaPlayer() }
 	    val context = LocalContext.current
-	    val file = remember(blob) {
-	        val bytes = android.util.Base64.decode(blob, android.util.Base64.DEFAULT)
-	        File(context.cacheDir, "status_${System.currentTimeMillis()}.m4a").apply { writeBytes(bytes) }
+	    val file = remember(key) {
+	        blob?.let {
+	            val bytes = android.util.Base64.decode(it, android.util.Base64.DEFAULT)
+	            File(context.cacheDir, "status_${System.currentTimeMillis()}.m4a").apply { writeBytes(bytes) }
+	        }
 	    }
 	    val progressNow = rememberUpdatedState(onProgress)
 	    val endedNow = rememberUpdatedState(onEnded)
@@ -947,7 +1071,7 @@ private fun StatusRow(
 	            wantPlay[0] = false
 	            runCatching { player.reset() }
 	            runCatching { player.release() }
-	            runCatching { file.delete() }
+	            runCatching { file?.delete() }
 	        }
 	    }
 	    LaunchedEffect(playing) {
@@ -994,7 +1118,7 @@ private fun StatusRow(
 	                                .setContentType(android.media.AudioAttributes.CONTENT_TYPE_SPEECH)
 	                                .build()
 	                        )
-	                        player.setDataSource(file.absolutePath)
+	                        player.setDataSource(file?.absolutePath ?: url.orEmpty())
 	                        player.setOnPreparedListener { mp ->
 	                            prepared = true
 	                            val d = runCatching { mp.duration }.getOrDefault(0)
@@ -1061,7 +1185,7 @@ private fun StatusRow(
 	                Modifier
 	                    .fillMaxWidth()
 	                    .height(16.dp)
-	                    .pointerInput(blob) {
+	                    .pointerInput(key) {
 	                        detectTapGestures { offset ->
 	                            val d = total
 	                            if (d > 0L) seekToMs(((offset.x / size.width.toFloat()).coerceIn(0f, 1f) * d).toLong())
@@ -1091,35 +1215,285 @@ private fun StatusRow(
 	    }
 	}
 
+private data class StatusViewerInfo(
+    val id: String,
+    val name: String,
+    val avatar: String?,
+    val viewedAt: Long
+)
+
+/**
+ * WhatsApp-style viewers sheet for my own status: starts as a small peek at the bottom so the
+ * status stays visible behind it, and tapping the header expands it (tap again to shrink).
+ * Tapping the dimmed area outside closes it.
+ */
 @Composable
 private fun StatusViewersSheet(status: StatusUpdate, onDismiss: () -> Unit) {
-    var names by remember { mutableStateOf<List<String>>(emptyList()) }
-    var loading by remember { mutableStateOf(true) }
+    var viewers by remember(status.id) { mutableStateOf<List<StatusViewerInfo>>(emptyList()) }
+    var loading by remember(status.id) { mutableStateOf(true) }
+    var expanded by remember(status.id) { mutableStateOf(false) }
     LaunchedEffect(status.id) {
-        names = runCatching {
-            val views = FirebaseBackend.db.collection("statuses").document(status.id)
-                .collection("status_views").get().await()
-            views.documents.mapNotNull { v ->
-                val p = runCatching { FirebaseBackend.loadProfile(v.id) }.getOrNull()
-                p?.name?.takeIf { it.isNotBlank() }
-            }
+        viewers = runCatching {
+            val rows = FirebaseBackend.db.collection("statuses").document(status.id)
+                .collection("status_views").get().await().documents
+            val ids = rows.map { it.id }.filter { it.isNotBlank() }.distinct()
+            val resolved = runCatching { FirestoreChat.resolvePeers(ids) }.getOrDefault(emptyMap())
+            rows.mapNotNull { v ->
+                val id = v.id
+                if (id.isBlank()) return@mapNotNull null
+                val peer = resolved[id]
+                val profile = if (peer == null) runCatching { FirebaseBackend.loadProfile(id) }.getOrNull() else null
+                val name = peer?.displayName?.takeIf { it.isNotBlank() }
+                    ?: profile?.name?.takeIf { it.isNotBlank() }
+                    ?: "HolidayLink user"
+                val avatar = peer?.avatarUrl ?: profile?.profilePic
+                StatusViewerInfo(
+                    id = id,
+                    name = name,
+                    avatar = avatar,
+                    viewedAt = v.safeTimestamp("viewedAt")?.toDate()?.time
+                        ?: v.safeTimestamp("viewedAt")?.seconds?.times(1000L) ?: 0L
+                )
+            }.sortedByDescending { it.viewedAt }
         }.getOrDefault(emptyList())
         loading = false
     }
-    AlertDialog(
-        onDismissRequest = onDismiss,
-        title = { Text("Seen by ${names.size}") },
-        text = {
-            when {
-                loading -> Text(tr("Loading…"))
-                names.isEmpty() -> Text("Nobody has opened this update yet.")
-                else -> Column {
-                    names.take(50).forEach { Text("• $it", style = MaterialTheme.typography.bodyMedium) }
+    Dialog(onDismissRequest = onDismiss, properties = DialogProperties(usePlatformDefaultWidth = false)) {
+        val sheetFraction by animateFloatAsState(
+            targetValue = if (expanded) 0.82f else 0.36f,
+            animationSpec = tween(220),
+            label = "viewersSheet"
+        )
+        Box(Modifier.fillMaxSize()) {
+            // Dimmed area outside the sheet: tap to close.
+            Box(
+                Modifier
+                    .fillMaxSize()
+                    .background(Color.Black.copy(alpha = 0.45f))
+                    .clickable(onClick = onDismiss)
+            )
+            Column(
+                Modifier
+                    .align(Alignment.BottomCenter)
+                    .fillMaxWidth()
+                    .fillMaxHeight(sheetFraction)
+                    .clip(RoundedCornerShape(topStart = 22.dp, topEnd = 22.dp))
+                    .background(MaterialTheme.colorScheme.surface)
+            ) {
+                Column(
+                    Modifier
+                        .fillMaxWidth()
+                        .clickable { expanded = !expanded }
+                        .padding(top = 10.dp, bottom = 8.dp),
+                    horizontalAlignment = Alignment.CenterHorizontally
+                ) {
+                    Box(
+                        Modifier
+                            .width(38.dp)
+                            .height(4.dp)
+                            .clip(RoundedCornerShape(2.dp))
+                            .background(MaterialTheme.colorScheme.outlineVariant)
+                    )
+                    Spacer(Modifier.height(10.dp))
+                    Row(
+                        Modifier.fillMaxWidth().padding(horizontal = 20.dp),
+                        verticalAlignment = Alignment.CenterVertically
+                    ) {
+                        Column(Modifier.weight(1f)) {
+                            Text(
+                                if (loading) "Seen by..." else if (viewers.isEmpty()) "No views yet" else "Seen by ${viewers.size}",
+                                style = MaterialTheme.typography.titleMedium,
+                                fontWeight = FontWeight.SemiBold
+                            )
+                            Text(
+                                if (expanded) "Tap to shrink" else "Tap to expand",
+                                style = MaterialTheme.typography.labelSmall,
+                                color = MaterialTheme.colorScheme.onSurfaceVariant
+                            )
+                        }
+                        Icon(
+                            if (expanded) Icons.Default.KeyboardArrowDown else Icons.Default.KeyboardArrowUp,
+                            if (expanded) "Shrink" else "Expand",
+                            tint = MaterialTheme.colorScheme.onSurfaceVariant
+                        )
+                    }
+                    Spacer(Modifier.height(8.dp))
+                    Box(
+                        Modifier
+                            .fillMaxWidth()
+                            .height(1.dp)
+                            .background(MaterialTheme.colorScheme.outlineVariant.copy(alpha = 0.5f))
+                    )
+                }
+                when {
+                    loading -> Box(
+                        Modifier.fillMaxWidth().padding(24.dp),
+                        contentAlignment = Alignment.Center
+                    ) { CircularProgressIndicator(Modifier.size(24.dp), strokeWidth = 2.dp) }
+
+                    viewers.isEmpty() -> Box(
+                        Modifier.fillMaxWidth().padding(24.dp),
+                        contentAlignment = Alignment.Center
+                    ) {
+                        Text(
+                            "Nobody has opened this update yet.",
+                            style = MaterialTheme.typography.bodyMedium,
+                            color = MaterialTheme.colorScheme.onSurfaceVariant
+                        )
+                    }
+
+                    else -> LazyColumn(Modifier.fillMaxWidth().weight(1f), contentPadding = PaddingValues(bottom = 14.dp)) {
+                        items(viewers, key = { it.id }) { viewer ->
+                            Row(
+                                Modifier.fillMaxWidth().padding(horizontal = 20.dp, vertical = 8.dp),
+                                verticalAlignment = Alignment.CenterVertically
+                            ) {
+                                Avatar(name = viewer.name, photo = viewer.avatar, size = 42.dp)
+                                Spacer(Modifier.width(12.dp))
+                                Column(Modifier.weight(1f)) {
+                                    Text(
+                                        viewer.name,
+                                        style = MaterialTheme.typography.bodyLarge,
+                                        fontWeight = FontWeight.Medium,
+                                        maxLines = 1,
+                                        overflow = TextOverflow.Ellipsis
+                                    )
+                                    Text(
+                                        if (viewer.viewedAt > 0L) statusTimeLabel(java.time.Instant.ofEpochMilli(viewer.viewedAt).toString()) else "Viewed",
+                                        style = MaterialTheme.typography.labelSmall,
+                                        color = MaterialTheme.colorScheme.onSurfaceVariant
+                                    )
+                                }
+                                Icon(
+                                    Icons.Default.Visibility,
+                                    null,
+                                    tint = MaterialTheme.colorScheme.onSurfaceVariant.copy(alpha = 0.6f),
+                                    modifier = Modifier.size(16.dp)
+                                )
+                            }
+                        }
+                    }
                 }
             }
-        },
-        confirmButton = { TextButton(onClick = onDismiss) { Text(tr("Close")) } }
-    )
+        }
+    }
+}
+
+/** Choose who can see my status updates. "Friends except..." reveals a friend checklist inline. */
+@OptIn(ExperimentalMaterial3Api::class)
+@Composable
+private fun StatusAudienceSheet(
+    initial: PrivacySettings?,
+    friends: List<User>,
+    onDismiss: () -> Unit,
+    onSave: (StatusAudience, List<String>) -> Unit
+) {
+    val base = initial ?: PrivacySettings()
+    var choice by remember(initial) { mutableStateOf(base.status) }
+    var excluded by remember(initial) { mutableStateOf(base.statusExclude.toSet()) }
+    androidx.compose.material3.ModalBottomSheet(onDismissRequest = onDismiss) {
+        Column(Modifier.fillMaxWidth().padding(horizontal = 20.dp).padding(bottom = 26.dp)) {
+            Text("Who can see my status updates", style = MaterialTheme.typography.titleMedium, fontWeight = FontWeight.SemiBold)
+            Spacer(Modifier.height(2.dp))
+            Text(
+                "Applies to statuses you post from now on.",
+                style = MaterialTheme.typography.bodySmall,
+                color = MaterialTheme.colorScheme.onSurfaceVariant
+            )
+            Spacer(Modifier.height(8.dp))
+            StatusAudience.entries.forEach { option ->
+                val selected = choice == option
+                Row(
+                    Modifier
+                        .fillMaxWidth()
+                        .clip(RoundedCornerShape(12.dp))
+                        .clickable { choice = option }
+                        .padding(vertical = 7.dp),
+                    verticalAlignment = Alignment.CenterVertically
+                ) {
+                    androidx.compose.material3.RadioButton(selected = selected, onClick = { choice = option })
+                    Spacer(Modifier.width(8.dp))
+                    Column(Modifier.weight(1f)) {
+                        Row(verticalAlignment = Alignment.CenterVertically) {
+                            Text(
+                                option.label,
+                                style = MaterialTheme.typography.bodyLarge,
+                                fontWeight = if (selected) FontWeight.SemiBold else FontWeight.Normal
+                            )
+                            if (option == StatusAudience.PUBLIC) {
+                                Spacer(Modifier.width(6.dp))
+                                Text(
+                                    "Default",
+                                    style = MaterialTheme.typography.labelSmall,
+                                    color = MaterialTheme.colorScheme.primary,
+                                    modifier = Modifier
+                                        .clip(RoundedCornerShape(6.dp))
+                                        .background(MaterialTheme.colorScheme.primary.copy(alpha = 0.12f))
+                                        .padding(horizontal = 5.dp, vertical = 1.dp)
+                                )
+                            }
+                        }
+                        Text(
+                            option.detail,
+                            style = MaterialTheme.typography.bodySmall,
+                            color = MaterialTheme.colorScheme.onSurfaceVariant
+                        )
+                    }
+                }
+            }
+            if (choice == StatusAudience.FRIENDS_EXCEPT) {
+                Spacer(Modifier.height(6.dp))
+                Text(
+                    "Friends who can't see (${excluded.size})",
+                    style = MaterialTheme.typography.labelLarge,
+                    color = MaterialTheme.colorScheme.onSurfaceVariant
+                )
+                Spacer(Modifier.height(2.dp))
+                if (friends.isEmpty()) {
+                    Text(
+                        "You have no friends to exclude yet. Start a chat first.",
+                        style = MaterialTheme.typography.bodySmall,
+                        color = MaterialTheme.colorScheme.onSurfaceVariant
+                    )
+                } else {
+                    LazyColumn(Modifier.fillMaxWidth().heightIn(max = 230.dp)) {
+                        items(friends, key = { it.id }) { person ->
+                            Row(
+                                Modifier.fillMaxWidth()
+                                    .clickable { excluded = if (person.id in excluded) excluded - person.id else excluded + person.id }
+                                    .padding(vertical = 4.dp),
+                                verticalAlignment = Alignment.CenterVertically
+                            ) {
+                                androidx.compose.material3.Checkbox(
+                                    checked = person.id in excluded,
+                                    onCheckedChange = { checked -> excluded = if (checked) excluded + person.id else excluded - person.id }
+                                )
+                                Avatar(name = person.displayName, photo = person.avatarUrl, size = 34.dp)
+                                Spacer(Modifier.width(10.dp))
+                                Text(
+                                    person.displayName,
+                                    style = MaterialTheme.typography.bodyLarge,
+                                    maxLines = 1,
+                                    overflow = TextOverflow.Ellipsis
+                                )
+                            }
+                        }
+                    }
+                }
+            }
+            Spacer(Modifier.height(14.dp))
+            androidx.compose.material3.Button(
+                onClick = {
+                    onSave(
+                        choice,
+                        if (choice == StatusAudience.FRIENDS_EXCEPT) excluded.toList() else base.statusExclude
+                    )
+                },
+                modifier = Modifier.fillMaxWidth(),
+                shape = RoundedCornerShape(24.dp)
+            ) { Text("Done", fontWeight = FontWeight.SemiBold) }
+        }
+    }
 }
 
 
@@ -1191,6 +1565,10 @@ private suspend fun loadFirestoreStatuses(
             mentionGroupNames = (d.get("mentionGroupNames") as? List<*>)?.mapNotNull { it as? String }.orEmpty(),
             stickerIds = (d.get("stickerIds") as? List<*>)?.mapNotNull { it as? String }.orEmpty(),
             musicUrl = d.getString("musicUrl"),
+            // Official posts are public; older statuses without an audience stay friends-only.
+            audience = d.getString("audience")
+                ?: if (d.getBoolean("official") == true || userId in PublicStatus.officialIds) "public" else "contacts",
+            excludedUserIds = (d.get("excludedUserIds") as? List<*>)?.mapNotNull { it as? String }.orEmpty(),
             createdAt = (d.safeTimestamp("createdAt")?.toDate()?.toInstant()?.toString()).orEmpty(),
             viewerCount = 0,
             seenByMe = false
@@ -1207,6 +1585,8 @@ internal suspend fun postFirestoreStatus(
     mediaKind: String,
     fileName: String,
     voiceDurationMs: Long = 0L,
+    /** Long (Premium) voice clip that gets uploaded instead of stored as a document blob. */
+    voiceFile: File? = null,
     mentionedUserIds: Map<String, String> = emptyMap(),
     mentionedGroupIds: Map<String, String> = emptyMap(),
     editedVideoFile: File? = null,
@@ -1226,9 +1606,26 @@ internal suspend fun postFirestoreStatus(
     if (mediaKind == "voice" && mediaDataUrl != null) {
         audioBlob = mediaDataUrl
         durationMs = voiceDurationMs
+    } else if (mediaKind == "voice" && voiceFile != null) {
+        // A clip longer than a minute (Premium) would blow past the 1 MiB document limit as
+        // base64, so it is uploaded and streamed from its URL instead.
+        durationMs = voiceDurationMs
+        mediaUrl = runCatching {
+            Cloudinary.uploadFile(context, voiceFile, voiceFile.name, "audio/mp4", onProgress)
+        }.getOrElse { first ->
+            runCatching {
+                val ref = FirebaseStorage.getInstance().reference
+                    .child("statuses/$uid/voice_${System.currentTimeMillis()}.m4a")
+                ref.putFile(Uri.fromFile(voiceFile)).await()
+                ref.downloadUrl.await().toString()
+            }.getOrElse {
+                throw (first as? ApiException)
+                    ?: ApiException("The voice status couldn't be uploaded. Check your internet and try again.")
+            }
+        }
     } else if (mediaKind == "file" && mediaUri != null) {
         val file = MediaPicker.inspect(context, mediaUri)
-        if (file.sizeBytes > MediaPicker.maxAttachmentBytes) throw ApiException("That file is too large (max 200 MB).")
+        if (file.sizeBytes > MediaPicker.attachmentLimitBytes()) throw ApiException("That file is too large (max ${MediaPicker.attachmentLimitLabel()}).")
         val bytes = context.contentResolver.openInputStream(mediaUri)?.use { it.readBytes() }
             ?: throw ApiException("That file couldn't be read.")
         val name = fileName.ifBlank { file.name ?: "File" }
@@ -1324,6 +1721,10 @@ internal suspend fun postFirestoreStatus(
         result
     }
     val allGroupMentions: Map<String, String> = LinkedHashMap(mentionedGroupIds)
+    // The audience is captured on the update itself so every viewer can enforce it.
+    val privacy = runCatching { FirestorePrefs.loadPrivacy() }.getOrNull() ?: PrivacySettings()
+    val audience = privacy.status
+    val excludedIds = if (audience == StatusAudience.FRIENDS_EXCEPT) privacy.statusExclude else emptyList()
     val statusRef = FirebaseBackend.db.collection("statuses").document()
     statusRef.set(
         mapOf(
@@ -1346,6 +1747,8 @@ internal suspend fun postFirestoreStatus(
             "mentionGroupNames" to allGroupMentions.values.toList(),
             "stickerIds" to stickerIds,
             "musicUrl" to musicUrl,
+            "audience" to audience.wire,
+            "excludedUserIds" to excludedIds,
             "createdAt" to now,
             "expiresAt" to com.google.firebase.Timestamp(now.seconds + 24 * 3600, 0)
         )
@@ -1518,88 +1921,6 @@ private fun statusDisplayBody(status: StatusUpdate): String {
     return body.replace(Regex("\\s{2,}"), " ").trim()
 }
 
-private data class StatusMentionChip(
-    val label: String,
-    val userId: String? = null,
-    val groupChatId: String? = null
-)
-
-private fun statusMentionChips(status: StatusUpdate): List<StatusMentionChip> {
-    val out = mutableListOf<StatusMentionChip>()
-    val userIds = status.mentionUserIds
-    val handles = status.mentionHandles
-    val names = status.mentions
-    val count = maxOf(userIds.size, handles.size, names.size)
-    for (i in 0 until count) {
-        val uid = userIds.getOrNull(i)
-        val label = handles.getOrNull(i)?.takeIf { it.isNotBlank() }
-            ?: names.getOrNull(i)?.takeIf { it.isNotBlank() }
-            ?: uid?.take(8)
-            ?: continue
-        out += StatusMentionChip(label = label, userId = uid)
-    }
-    // Older statuses may only have mention handles/names without ids.
-    if (out.isEmpty()) {
-        names.forEach { n -> if (n.isNotBlank()) out += StatusMentionChip(label = n) }
-    }
-    val groupIds = status.mentionGroupIds
-    val groupNames = status.mentionGroupNames
-    val gCount = maxOf(groupIds.size, groupNames.size)
-    for (i in 0 until gCount) {
-        val gid = groupIds.getOrNull(i)
-        val label = groupNames.getOrNull(i)?.takeIf { it.isNotBlank() } ?: "Group"
-        out += StatusMentionChip(label = label, groupChatId = gid)
-    }
-    return out.distinctBy { (it.userId ?: "") + "|" + (it.groupChatId ?: "") + "|" + it.label.lowercase() }
-}
-
-@Composable
-private fun StatusMentionChipsRow(
-    status: StatusUpdate,
-    dark: Boolean = false,
-    onOpenMention: ((userId: String?, groupChatId: String?, label: String) -> Unit)? = null,
-    onOpenProfile: ((String) -> Unit)? = null
-) {
-    val chips = statusMentionChips(status)
-    if (chips.isEmpty()) return
-    Spacer(Modifier.height(6.dp))
-    Text(
-        if (chips.size == 1) "Mentioned" else "Mentioned",
-        style = MaterialTheme.typography.labelSmall,
-        color = if (dark) Color.White.copy(alpha = 0.8f) else MaterialTheme.colorScheme.onSurfaceVariant
-    )
-    Spacer(Modifier.height(4.dp))
-    LazyRow(horizontalArrangement = Arrangement.spacedBy(6.dp)) {
-        items(chips, key = { (it.userId ?: "") + (it.groupChatId ?: "") + it.label }) { chip ->
-            Box(
-                Modifier
-                    .clip(RoundedCornerShape(14.dp))
-                    .background(
-                        if (dark) Color.White.copy(alpha = 0.2f) else MaterialTheme.colorScheme.primaryContainer,
-                        RoundedCornerShape(14.dp)
-                    )
-                    .clickable {
-                        when {
-                            chip.groupChatId != null -> onOpenMention?.invoke(null, chip.groupChatId, chip.label)
-                            chip.userId != null -> {
-                                // Prefer mention callback (opens chat). Fall back to profile.
-                                if (onOpenMention != null) onOpenMention.invoke(chip.userId, null, chip.label)
-                                else onOpenProfile?.invoke(chip.userId)
-                            }
-                        }
-                    }
-                    .padding(horizontal = 10.dp, vertical = 6.dp)
-            ) {
-                Text(
-                    "@${chip.label}",
-                    style = MaterialTheme.typography.labelSmall.copy(fontWeight = FontWeight.SemiBold),
-                    color = if (dark) Color.White else MaterialTheme.colorScheme.onPrimaryContainer
-                )
-            }
-        }
-    }
-}
-
 // ------------------------------------------------------------------ full-screen reel
 
 /**
@@ -1618,9 +1939,7 @@ private fun StatusViewer(
     onDelete: (StatusUpdate) -> Unit,
     onViewers: (StatusUpdate) -> Unit,
     onDismiss: () -> Unit,
-    onReply: ((StatusUpdate) -> Unit)? = null,
-    onOpenProfile: ((String) -> Unit)? = null,
-    onOpenMention: ((userId: String?, groupChatId: String?, label: String) -> Unit)? = null
+    onReply: ((StatusUpdate) -> Unit)? = null
 ) {
     var reelIndex by remember(reels) { mutableIntStateOf(0) }
     var index by remember(reels) {
@@ -1683,7 +2002,7 @@ private fun StatusViewer(
                 val duration = player.duration
                 if (duration > 0) progress = (player.currentPosition.toFloat() / duration).coerceIn(0f, 1f)
             }
-        } else if (current.kind == "voice" && current.audioBlob != null) {
+        } else if (current.kind == "voice" && (current.audioBlob != null || !current.mediaUrl.isNullOrBlank())) {
             // Voice status progress follows the clip itself; it waits for the listener and
             // advances when playback finishes, instead of skipping after five seconds.
             return@LaunchedEffect
@@ -1742,7 +2061,7 @@ private fun StatusViewer(
                         }
                     }
                 }
-            } else if (!current.mediaUrl.isNullOrBlank()) {
+            } else if (!current.mediaUrl.isNullOrBlank() && current.kind != "voice") {
                 RemoteImage(url = current.mediaUrl, modifier = Modifier.fillMaxSize())
             } else {
                 Box(
@@ -1776,12 +2095,6 @@ private fun StatusViewer(
                             Spacer(Modifier.height(12.dp))
                             StatusCtaButton(cta = textCta)
                         }
-                        StatusMentionChipsRow(
-                            status = current,
-                            dark = true,
-                            onOpenMention = onOpenMention,
-                            onOpenProfile = onOpenProfile
-                        )
                     }
                 }
             }
@@ -1829,11 +2142,12 @@ private fun StatusViewer(
             // Voice statuses are drawn above the tap layer so the play button and seek bar
             // receive taps instead of the overlay underneath.
             val voiceBlob = current.audioBlob
-            if (current.kind == "voice" && voiceBlob != null) {
+            if (current.kind == "voice" && (voiceBlob != null || !current.mediaUrl.isNullOrBlank())) {
                 Box(Modifier.fillMaxSize(), contentAlignment = Alignment.Center) {
                     key(current.id) {
                         StatusVoice(
                             blob = voiceBlob,
+                            url = current.mediaUrl,
                             durationMs = current.durationMs,
                             onProgress = { fraction -> progress = fraction },
                             onEnded = { stepForward() }
@@ -1919,16 +2233,6 @@ private fun StatusViewer(
                         modifier = Modifier.padding(horizontal = 20.dp, vertical = 10.dp)
                     )
                 }
-                if (statusMentionChips(current).isNotEmpty()) {
-                    Column(Modifier.padding(horizontal = 20.dp)) {
-                        StatusMentionChipsRow(
-                            status = current,
-                            dark = true,
-                            onOpenMention = onOpenMention,
-                            onOpenProfile = onOpenProfile
-                        )
-                    }
-                }
                 // For media/voice/file statuses show preview+CTA here (text-only statuses render them in the centered block).
                 val isTextOnlyStatus = current.mediaUrl.isNullOrBlank() && !(current.kind == "voice" && current.audioBlob != null)
                 if (!isTextOnlyStatus) {
@@ -1960,18 +2264,47 @@ private fun StatusViewer(
                         }.getOrDefault(0)
                     }
                     Row(
-                        Modifier
-                            .fillMaxWidth()
-                            .clickable(enabled = count > 0) { onViewers(current) }
-                            .padding(horizontal = 20.dp, vertical = 14.dp),
-                        verticalAlignment = Alignment.CenterVertically
+                        Modifier.fillMaxWidth().padding(horizontal = 16.dp, vertical = 12.dp),
+                        verticalAlignment = Alignment.CenterVertically,
+                        horizontalArrangement = Arrangement.spacedBy(10.dp)
                     ) {
-                        Text(
-                            (if (count > 0) "Seen by $count · tap to see who" else "Not seen yet") +
-                                (if (likes > 0) "   ❤ $likes" else ""),
-                            color = Color.White.copy(alpha = 0.85f),
-                            style = MaterialTheme.typography.labelMedium
-                        )
+                        Row(
+                            Modifier
+                                .clip(RoundedCornerShape(50))
+                                .background(Color.Black.copy(alpha = 0.5f))
+                                .clickable { onViewers(current) }
+                                .padding(horizontal = 14.dp, vertical = 9.dp),
+                            verticalAlignment = Alignment.CenterVertically
+                        ) {
+                            Icon(
+                                Icons.Default.Visibility,
+                                null,
+                                tint = Color.White,
+                                modifier = Modifier.size(18.dp)
+                            )
+                            Spacer(Modifier.width(6.dp))
+                            Text(
+                                if (count > 0) "Seen by $count" else "No views yet",
+                                color = Color.White,
+                                style = MaterialTheme.typography.labelLarge,
+                                fontWeight = FontWeight.SemiBold
+                            )
+                        }
+                        if (likes > 0) {
+                            Row(
+                                Modifier
+                                    .clip(RoundedCornerShape(50))
+                                    .background(Color.Black.copy(alpha = 0.5f))
+                                    .padding(horizontal = 12.dp, vertical = 9.dp),
+                                verticalAlignment = Alignment.CenterVertically
+                            ) {
+                                Text(
+                                    "❤ $likes",
+                                    color = Color.White,
+                                    style = MaterialTheme.typography.labelMedium
+                                )
+                            }
+                        }
                     }
                 } else if (onReply != null && current.userId !in PublicStatus.officialIds) {
                     Row(

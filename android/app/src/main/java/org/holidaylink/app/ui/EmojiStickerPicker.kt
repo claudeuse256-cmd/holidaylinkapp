@@ -4,6 +4,7 @@ import android.content.Context
 import android.graphics.Bitmap
 import android.graphics.BitmapFactory
 import android.net.Uri
+import android.widget.Toast
 import androidx.activity.compose.rememberLauncherForActivityResult
 import androidx.activity.result.PickVisualMediaRequest
 import androidx.activity.result.contract.ActivityResultContracts
@@ -27,6 +28,7 @@ import androidx.compose.foundation.lazy.items
 import androidx.compose.foundation.shape.RoundedCornerShape
 import androidx.compose.material.icons.Icons
 import androidx.compose.material.icons.filled.Add
+import androidx.compose.material.icons.filled.Star
 import androidx.compose.material3.AlertDialog
 import androidx.compose.material3.ExperimentalMaterial3Api
 import androidx.compose.material3.Icon
@@ -39,25 +41,32 @@ import androidx.compose.material3.TextButton
 import androidx.compose.material3.rememberModalBottomSheetState
 import androidx.compose.runtime.Composable
 import androidx.compose.runtime.LaunchedEffect
+import androidx.compose.runtime.collectAsState
 import androidx.compose.runtime.getValue
 import androidx.compose.runtime.mutableIntStateOf
 import androidx.compose.runtime.mutableStateOf
 import androidx.compose.runtime.produceState
 import androidx.compose.runtime.remember
+import androidx.compose.runtime.rememberCoroutineScope
 import androidx.compose.runtime.setValue
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.draw.clip
+import androidx.compose.ui.graphics.Color
 import androidx.compose.ui.graphics.asImageBitmap
 import androidx.compose.ui.layout.ContentScale
 import androidx.compose.ui.platform.LocalContext
+import androidx.compose.ui.text.style.TextAlign
 import androidx.compose.ui.text.style.TextOverflow
 import androidx.compose.ui.unit.dp
 import androidx.compose.ui.unit.sp
 import kotlinx.coroutines.Dispatchers
+import kotlinx.coroutines.launch
 import kotlinx.coroutines.withContext
 import org.holidaylink.app.net.ApiException
+import org.holidaylink.app.net.FirebaseBackend
 import org.holidaylink.app.net.Imgbb
+import org.holidaylink.app.net.MonetiseStore
 import java.io.File
 
 /**
@@ -149,10 +158,39 @@ fun EmojiStickerSheet(
     onDismiss: () -> Unit,
     onEmoji: (String) -> Unit,
     onSticker: (String) -> Unit,
-    onCustomSticker: (File) -> Unit
+    onCustomSticker: (File) -> Unit,
+    onOpenPremium: () -> Unit = {}
 ) {
     val context = LocalContext.current
+    val scope = rememberCoroutineScope()
+    val uid = FirebaseBackend.uid.orEmpty()
+    val status by MonetiseStore.status.collectAsState()
+    val remoteCfg by MonetiseStore.stickers.collectAsState()
+    val favourites by MonetiseStore.favourites.collectAsState()
+    val premium = status?.premiumActive() == true
     var tab by remember { mutableIntStateOf(0) }
+    var lockedNotice by remember { mutableStateOf(false) }
+
+    LaunchedEffect(Unit) {
+        if (uid.isNotBlank()) {
+            MonetiseStore.start(context, uid)
+            MonetiseStore.refresh(context, uid)
+            MonetiseStore.refreshStickers(context)
+            MonetiseStore.refreshFavourites(context, uid)
+        }
+    }
+
+    fun toggleFav(ref: String) {
+        scope.launch {
+            val added = MonetiseStore.toggleFavourite(context, uid, ref)
+            Toast.makeText(
+                context,
+                if (added) "Added to Favourites" else "Removed from Favourites",
+                Toast.LENGTH_SHORT
+            ).show()
+        }
+    }
+
     ModalBottomSheet(onDismissRequest = onDismiss, sheetState = rememberModalBottomSheetState(skipPartiallyExpanded = true)) {
         Column(Modifier.fillMaxWidth().heightIn(min = 420.dp, max = 560.dp)) {
             TabRow(selectedTabIndex = tab) {
@@ -175,46 +213,112 @@ fun EmojiStickerSheet(
                 }
 
                 0 -> {
-                    val packs = remember(context) { StickerCatalog.packs(context) }
+                    val favKey = "favourites"
+                    val packs = remember(context, remoteCfg) {
+                        StickerCatalog.packs(context) + remoteStickerPacks(remoteCfg)
+                    }
                     var selectedPack by remember { mutableStateOf(packs.firstOrNull()?.id.orEmpty()) }
-                    val current = packs.firstOrNull { it.id == selectedPack } ?: packs.firstOrNull()
-                    if (packs.size > 1) {
-                        LazyRow(
-                            horizontalArrangement = Arrangement.spacedBy(8.dp),
-                            modifier = Modifier.fillMaxWidth().padding(horizontal = 10.dp, vertical = 8.dp)
-                        ) {
-                            items(packs, key = { it.id }) { pack ->
-                                val active = pack.id == current?.id
-                                Column(
-                                    Modifier.clip(RoundedCornerShape(12.dp))
-                                        .background(
-                                            if (active) MaterialTheme.colorScheme.primaryContainer
-                                            else MaterialTheme.colorScheme.surfaceVariant.copy(alpha = 0.45f)
-                                        )
-                                        .clickable { selectedPack = pack.id }
-                                        .padding(horizontal = 10.dp, vertical = 8.dp),
-                                    horizontalAlignment = Alignment.CenterHorizontally
-                                ) {
-                                    pack.stickers.firstOrNull()?.let { preview ->
-                                        AnimatedSticker(url = preview.ref, assetPath = preview.assetPath, resId = preview.resId, size = 30.dp)
-                                    }
-                                    Text(pack.title, style = MaterialTheme.typography.labelSmall, maxLines = 1, overflow = TextOverflow.Ellipsis)
+                    val current = packs.firstOrNull { it.id == selectedPack }
+                    LazyRow(
+                        horizontalArrangement = Arrangement.spacedBy(8.dp),
+                        modifier = Modifier.fillMaxWidth().padding(horizontal = 10.dp, vertical = 8.dp)
+                    ) {
+                        item(key = favKey) {
+                            val active = selectedPack == favKey
+                            Column(
+                                Modifier.clip(RoundedCornerShape(12.dp))
+                                    .background(
+                                        if (active) MaterialTheme.colorScheme.primaryContainer
+                                        else MaterialTheme.colorScheme.surfaceVariant.copy(alpha = 0.45f)
+                                    )
+                                    .clickable { selectedPack = favKey }
+                                    .padding(horizontal = 10.dp, vertical = 8.dp),
+                                horizontalAlignment = Alignment.CenterHorizontally
+                            ) {
+                                Box(Modifier.size(30.dp), contentAlignment = Alignment.Center) {
+                                    Icon(
+                                        Icons.Default.Star,
+                                        contentDescription = null,
+                                        tint = Color(0xFFF5C443),
+                                        modifier = Modifier.size(22.dp)
+                                    )
                                 }
+                                Text("Favourites", style = MaterialTheme.typography.labelSmall, maxLines = 1, overflow = TextOverflow.Ellipsis)
+                            }
+                        }
+                        items(packs, key = { it.id }) { pack ->
+                            val active = pack.id == current?.id
+                            Column(
+                                Modifier.clip(RoundedCornerShape(12.dp))
+                                    .background(
+                                        if (active) MaterialTheme.colorScheme.primaryContainer
+                                        else MaterialTheme.colorScheme.surfaceVariant.copy(alpha = 0.45f)
+                                    )
+                                    .clickable { selectedPack = pack.id }
+                                    .padding(horizontal = 10.dp, vertical = 8.dp),
+                                horizontalAlignment = Alignment.CenterHorizontally
+                            ) {
+                                pack.stickers.firstOrNull()?.let { preview ->
+                                    AnimatedSticker(url = preview.ref, assetPath = preview.assetPath, resId = preview.resId, size = 30.dp)
+                                }
+                                Text(pack.title, style = MaterialTheme.typography.labelSmall, maxLines = 1, overflow = TextOverflow.Ellipsis)
                             }
                         }
                     }
-                    LazyVerticalGrid(
-                        columns = GridCells.Fixed(4),
-                        modifier = Modifier.fillMaxWidth().weight(1f).padding(horizontal = 6.dp)
-                    ) {
-                        gridItems(current?.stickers.orEmpty(), key = { it.ref }) { sticker ->
-                            StickerItem(
-                                title = sticker.title,
-                                ref = sticker.ref,
-                                resId = sticker.resId,
-                                assetPath = sticker.assetPath,
-                                onPick = onSticker
-                            )
+                    if (selectedPack == favKey) {
+                        val favDefs = favourites.mapNotNull { resolveSticker(context, it, remoteCfg) }
+                        if (favDefs.isEmpty()) {
+                            Box(
+                                Modifier.fillMaxWidth().weight(1f).padding(24.dp),
+                                contentAlignment = Alignment.Center
+                            ) {
+                                Text(
+                                    "Long-press any sticker to add it to Favourites — just like WhatsApp.",
+                                    style = MaterialTheme.typography.bodyMedium,
+                                    color = MaterialTheme.colorScheme.onSurfaceVariant,
+                                    textAlign = TextAlign.Center
+                                )
+                            }
+                        } else {
+                            LazyVerticalGrid(
+                                columns = GridCells.Fixed(4),
+                                modifier = Modifier.fillMaxWidth().weight(1f).padding(horizontal = 6.dp)
+                            ) {
+                                gridItems(favDefs, key = { it.ref }) { sticker ->
+                                    val locked = !premium && MonetiseStore.isLocked(sticker.ref)
+                                    StickerItem(
+                                        title = sticker.title,
+                                        ref = sticker.ref,
+                                        resId = sticker.resId,
+                                        assetPath = sticker.assetPath,
+                                        locked = locked,
+                                        favourite = true,
+                                        onPick = onSticker,
+                                        onLongPress = { toggleFav(sticker.ref) },
+                                        onLocked = { lockedNotice = true }
+                                    )
+                                }
+                            }
+                        }
+                    } else {
+                        LazyVerticalGrid(
+                            columns = GridCells.Fixed(4),
+                            modifier = Modifier.fillMaxWidth().weight(1f).padding(horizontal = 6.dp)
+                        ) {
+                            gridItems(current?.stickers.orEmpty(), key = { it.ref }) { sticker ->
+                                val locked = !premium && MonetiseStore.isLocked(sticker.ref)
+                                StickerItem(
+                                    title = sticker.title,
+                                    ref = sticker.ref,
+                                    resId = sticker.resId,
+                                    assetPath = sticker.assetPath,
+                                    locked = locked,
+                                    favourite = MonetiseStore.isFavourite(sticker.ref),
+                                    onPick = onSticker,
+                                    onLongPress = { toggleFav(sticker.ref) },
+                                    onLocked = { lockedNotice = true }
+                                )
+                            }
                         }
                     }
                 }
@@ -273,5 +377,17 @@ fun EmojiStickerSheet(
                 }
             }
         }
+    }
+
+    if (lockedNotice) {
+        AlertDialog(
+            onDismissRequest = { lockedNotice = false },
+            title = { Text("This sticker is for premium users") },
+            text = { Text("Get HolidayLink Premium to send premium stickers and unlock premium packs.") },
+            confirmButton = {
+                TextButton(onClick = { lockedNotice = false; onOpenPremium() }) { Text("Get Premium") }
+            },
+            dismissButton = { TextButton(onClick = { lockedNotice = false }) { Text(tr("Close")) } }
+        )
     }
 }

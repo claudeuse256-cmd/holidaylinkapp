@@ -184,8 +184,14 @@ fun Avatar(
         StatusRings.Ring.SEEN -> Color(0xFF9AA0A6)
         StatusRings.Ring.NONE -> null
     }
+    // Premium members can wear a gradient ring instead of the green / grey status ring.
+    val premiumRing = PremiumLooks.ringColors(PremiumLooks.ringOf(statusUserId))
+    val hasRing = premiumRing != null || ringColor != null
     // With a ring the picture shrinks a little so the whole avatar keeps the size it was given.
-    val picture = if (ringColor != null) size - (size * 0.16f).coerceAtLeast(7.dp) else size
+    val picture = if (hasRing) size - (size * 0.16f).coerceAtLeast(7.dp) else size
+    val imageSource = photo?.takeIf { it.isNotBlank() }
+    val isGif = imageSource != null &&
+        imageSource.substringBefore('?').substringBefore('#').endsWith(".gif", ignoreCase = true)
 
     // The outer box is NOT clipped: it used to clip to a circle, which cut the online dot in
     // half at the avatar's corner.
@@ -193,22 +199,39 @@ fun Avatar(
         modifier = modifier
             .size(size)
             .then(
-                if (ringColor != null) {
-                    val strokeWidth = (size * 0.045f).coerceIn(2.dp, 3.dp)
+                if (hasRing) {
+                    val strokeWidth = if (premiumRing != null) (size * 0.05f).coerceIn(2.5.dp, 4.dp)
+                    else (size * 0.045f).coerceIn(2.dp, 3.dp)
                     val hasDot = online == true
                     // The ring is left open where the green dot sits (bottom right) so the two never overlap.
                     Modifier.drawBehind {
                         val w = strokeWidth.toPx()
                         val gap = if (hasDot) 56f else 0f
-                        drawArc(
-                            color = ringColor,
-                            startAngle = if (hasDot) 45f + gap / 2f else 0f,
-                            sweepAngle = 360f - gap,
-                            useCenter = false,
-                            topLeft = androidx.compose.ui.geometry.Offset(w / 2f, w / 2f),
-                            size = androidx.compose.ui.geometry.Size(this.size.width - w, this.size.height - w),
-                            style = androidx.compose.ui.graphics.drawscope.Stroke(width = w)
-                        )
+                        val startAngle = if (hasDot) 45f + gap / 2f else 0f
+                        val sweepAngle = 360f - gap
+                        val topLeft = androidx.compose.ui.geometry.Offset(w / 2f, w / 2f)
+                        val arcSize = androidx.compose.ui.geometry.Size(this.size.width - w, this.size.height - w)
+                        val stroke = androidx.compose.ui.graphics.drawscope.Stroke(width = w)
+                        when {
+                            premiumRing != null -> drawArc(
+                                brush = Brush.sweepGradient(premiumRing),
+                                startAngle = startAngle,
+                                sweepAngle = sweepAngle,
+                                useCenter = false,
+                                topLeft = topLeft,
+                                size = arcSize,
+                                style = stroke
+                            )
+                            ringColor != null -> drawArc(
+                                color = ringColor,
+                                startAngle = startAngle,
+                                sweepAngle = sweepAngle,
+                                useCenter = false,
+                                topLeft = topLeft,
+                                size = arcSize,
+                                style = stroke
+                            )
+                        }
                     }
                 } else Modifier
             ),
@@ -238,6 +261,14 @@ fun Avatar(
                     fontSize = (size.value * 0.42f).sp
                 )
             }
+            // Animated GIF avatars (Premium): the decoded first frame above is the fallback; the
+            // Movie view draws the moving frames on top as soon as the bytes are decoded.
+            if (isGif && imageSource != null && size >= 36.dp) {
+                GifAvatarImage(
+                    source = imageSource,
+                    modifier = Modifier.fillMaxSize().clip(shape)
+                )
+            }
         }
         // Green dot only while the person is online; nothing at all when they are not.
         if (online == true) {
@@ -252,6 +283,57 @@ fun Avatar(
                     .background(Color(0xFF22C55E))
             )
         }
+    }
+}
+
+/** Plays an animated GIF avatar with the platform Movie decoder, scaled to fill the circle. */
+@Composable
+private fun GifAvatarImage(source: String, modifier: Modifier = Modifier) {
+    val context = LocalContext.current
+    val movie by produceState<android.graphics.Movie?>(null, source) {
+        value = withContext(kotlinx.coroutines.Dispatchers.IO) {
+            runCatching {
+                val bytes = if (source.startsWith("http")) {
+                    java.net.URL(source).openStream().use { it.readBytes() }
+                } else {
+                    context.contentResolver.openInputStream(Uri.parse(source))?.use { it.readBytes() }
+                }
+                bytes?.let { android.graphics.Movie.decodeByteArray(it, 0, it.size) }
+            }.getOrNull()
+        }
+    }
+    val decoded = movie ?: return
+    androidx.compose.ui.viewinterop.AndroidView(
+        factory = { GifMovieView(it).apply { this.movie = decoded } },
+        update = { view -> if (view.movie !== decoded) view.movie = decoded },
+        modifier = modifier
+    )
+}
+
+private class GifMovieView(context: Context) : android.view.View(context) {
+    private var startedAt = android.os.SystemClock.uptimeMillis()
+
+    var movie: android.graphics.Movie? = null
+        set(value) {
+            field = value
+            startedAt = android.os.SystemClock.uptimeMillis()
+            invalidate()
+        }
+
+    override fun onDraw(canvas: android.graphics.Canvas) {
+        val m = movie ?: return
+        val mw = m.width().coerceAtLeast(1)
+        val mh = m.height().coerceAtLeast(1)
+        val duration = m.duration()
+        val t = if (duration > 0) ((android.os.SystemClock.uptimeMillis() - startedAt) % duration).toInt() else 0
+        m.setTime(t)
+        val scale = maxOf(width.toFloat() / mw, height.toFloat() / mh)
+        canvas.save()
+        canvas.translate((width - mw * scale) / 2f, (height - mh * scale) / 2f)
+        canvas.scale(scale, scale)
+        m.draw(canvas)
+        canvas.restore()
+        if (duration > 0) postInvalidateOnAnimation()
     }
 }
 

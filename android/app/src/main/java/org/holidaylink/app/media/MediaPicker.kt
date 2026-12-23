@@ -33,6 +33,17 @@ object MediaPicker {
     /** Hard ceiling for a single attachment, enforced on both sides. */
     const val maxAttachmentBytes = 200L * 1024 * 1024
 
+    /** Premium upload ceiling: 500 MB instead of 200 MB (the server checks this too). */
+    const val premiumAttachmentBytes = 500L * 1024 * 1024
+
+    /** The attachment limit for the signed-in account right now. */
+    fun attachmentLimitBytes(): Long =
+        if (org.holidaylink.app.net.MonetiseStore.status.value?.premiumActive() == true) premiumAttachmentBytes
+        else maxAttachmentBytes
+
+    /** Short label for the current limit, e.g. "500 MB". */
+    fun attachmentLimitLabel(): String = if (attachmentLimitBytes() >= premiumAttachmentBytes) "500 MB" else "200 MB"
+
     fun inspect(context: Context, uri: Uri): PickedFile {
         var name: String? = null
         var size = 0L
@@ -86,7 +97,7 @@ object MediaPicker {
     fun fileDataUrl(context: Context, uri: Uri, mime: String): String? = runCatching {
         val bytes = context.contentResolver.openInputStream(uri)?.use { it.readBytes() }
             ?: return@runCatching null
-        if (bytes.size > maxAttachmentBytes) {
+        if (bytes.size > attachmentLimitBytes()) {
             Log.w(TAG, "attachment too large: ${bytes.size} bytes")
             return@runCatching null
         }

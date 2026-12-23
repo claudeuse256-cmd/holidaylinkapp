@@ -66,7 +66,11 @@ object FirebaseBackend {
         val banReason: String? = null,
         val disabled: Boolean = false,
         val activated: Boolean = false,
-        val twoFactorEnabled: Boolean = false
+        val twoFactorEnabled: Boolean = false,
+        val premium: Boolean = false,
+        val premiumUntil: Long = 0L,
+        val premiumLifetime: Boolean = false,
+        val premiumDeveloper: Boolean = false
     )
 
     suspend fun loadProfile(uid: String): FirebaseProfile? {
@@ -83,7 +87,11 @@ object FirebaseBackend {
             banReason = snap.getString("banReason"),
             disabled = snap.getBoolean("disabled") == true,
             activated = snap.getBoolean("activated") == true,
-            twoFactorEnabled = snap.getBoolean("twoFactorEnabled") == true
+            twoFactorEnabled = snap.getBoolean("twoFactorEnabled") == true,
+            premium = snap.getBoolean("premium") == true,
+            premiumUntil = (snap.get("premiumUntil") as? Number)?.toLong() ?: 0L,
+            premiumLifetime = snap.getBoolean("premiumLifetime") == true,
+            premiumDeveloper = snap.getBoolean("premiumDeveloper") == true
         )
     }
 

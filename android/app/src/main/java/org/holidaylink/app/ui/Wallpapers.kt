@@ -30,6 +30,7 @@ import androidx.compose.material.icons.Icons
 import androidx.compose.material.icons.filled.Check
 import androidx.compose.material.icons.filled.DarkMode
 import androidx.compose.material.icons.filled.LightMode
+import androidx.compose.material.icons.filled.Lock
 import androidx.compose.material3.Button
 import androidx.compose.material3.ExperimentalMaterial3Api
 import androidx.compose.material3.Icon
@@ -40,6 +41,7 @@ import androidx.compose.material3.Slider
 import androidx.compose.material3.Text
 import androidx.compose.material3.rememberModalBottomSheetState
 import androidx.compose.runtime.Composable
+import androidx.compose.runtime.collectAsState
 import androidx.compose.runtime.getValue
 import androidx.compose.runtime.mutableStateOf
 import androidx.compose.runtime.remember
@@ -60,6 +62,7 @@ import androidx.compose.ui.graphics.drawscope.rotate
 import androidx.compose.ui.graphics.luminance
 import androidx.compose.ui.unit.dp
 import org.holidaylink.app.data.AppSettings
+import org.holidaylink.app.net.MonetiseStore
 import kotlin.math.cos
 import kotlin.math.sin
 
@@ -81,7 +84,9 @@ data class WallpaperPreset(
     /** Telegram-style living background: the wash slowly drifts instead of sitting still. */
     val animated: Boolean = false,
     /** Wash used instead of [colors] while the app is in dark theme (paper backgrounds flip to charcoal). */
-    val darkColors: List<Color>? = null
+    val darkColors: List<Color>? = null,
+    /** Premium backgrounds unlock with HolidayLink Premium. */
+    val premium: Boolean = false
 )
 
 val WallpaperPresets: List<WallpaperPreset> = listOf(
@@ -97,6 +102,41 @@ val WallpaperPresets: List<WallpaperPreset> = listOf(
         listOf(Color(0xFFDBDDBB), Color(0xFF6BA587), Color(0xFFD5D88D), Color(0xFF88B884)),
         WallpaperStyle.DOODLE,
         animated = true
+    ),
+    // ---- Premium backgrounds (locked unless HolidayLink Premium is active)
+    WallpaperPreset(
+        "royal", "Royal",
+        listOf(Color(0xFF1A1150), Color(0xFF3A1C71), Color(0xFF2A1B6E), Color(0xFF120C3A)),
+        WallpaperStyle.RINGS,
+        animated = true,
+        premium = true
+    ),
+    WallpaperPreset(
+        "sunset_wave", "Sunset",
+        listOf(Color(0xFFFF9966), Color(0xFFFF5E62), Color(0xFFFFC371), Color(0xFFE94E77)),
+        WallpaperStyle.WAVES,
+        animated = true,
+        premium = true
+    ),
+    WallpaperPreset(
+        "emerald", "Emerald",
+        listOf(Color(0xFF0B3D2E), Color(0xFF145A45), Color(0xFF1B7A5A), Color(0xFF0E4A38)),
+        WallpaperStyle.DOTS,
+        premium = true
+    ),
+    WallpaperPreset(
+        "midnight", "Starry",
+        listOf(Color(0xFF0B1026), Color(0xFF1B2350), Color(0xFF10183A), Color(0xFF070B1C)),
+        WallpaperStyle.SPARKLE,
+        animated = true,
+        premium = true
+    ),
+    WallpaperPreset(
+        "rose", "Rose",
+        listOf(Color(0xFFFCE4EC), Color(0xFFF8BBD0), Color(0xFFFCE4EC), Color(0xFFF3C4D3)),
+        WallpaperStyle.DIAGONAL,
+        darkColors = listOf(Color(0xFF2A121B), Color(0xFF3B1A27), Color(0xFF2A121B), Color(0xFF22101A)),
+        premium = true
     )
 )
 
@@ -106,6 +146,9 @@ const val WALLPAPER_DEFAULT = "default"
 /** Looks a preset up by id, falling back to the default background. */
 fun wallpaperPreset(id: String?): WallpaperPreset =
     WallpaperPresets.firstOrNull { it.id == id } ?: WallpaperPresets.first()
+
+/** True when [id] is one of the Premium-only backgrounds. */
+fun isPremiumWallpaper(id: String?): Boolean = WallpaperPresets.firstOrNull { it.id == id }?.premium == true
 
 private fun WallpaperPreset.colorsFor(dark: Boolean): List<Color> =
     if (dark && darkColors != null) darkColors else colors
@@ -935,6 +978,7 @@ private fun DrawScope.paperFiller(center: Offset, radius: Float, kind: Int, ink:
 fun WallpaperSwatch(
     preset: WallpaperPreset,
     selected: Boolean,
+    locked: Boolean = false,
     modifier: Modifier = Modifier,
     onClick: () -> Unit
 ) {
@@ -953,6 +997,24 @@ fun WallpaperSwatch(
             .clickable { onClick() }
     ) {
         WallpaperBackdrop(preset.id, Modifier.fillMaxSize(), animate = false)
+        if (locked) {
+            Box(
+                Modifier
+                    .align(Alignment.TopEnd)
+                    .padding(5.dp)
+                    .size(20.dp)
+                    .clip(CircleShape)
+                    .background(MaterialTheme.colorScheme.primary),
+                contentAlignment = Alignment.Center
+            ) {
+                Icon(
+                    Icons.Default.Lock,
+                    contentDescription = "Premium background",
+                    tint = MaterialTheme.colorScheme.onPrimary,
+                    modifier = Modifier.size(12.dp)
+                )
+            }
+        }
         if (selected) {
             Box(
                 Modifier
@@ -1007,10 +1069,14 @@ fun WallpaperSheet(
     title: String,
     onPick: (String) -> Unit,
     onDismiss: () -> Unit,
+    onOpenPremium: () -> Unit = {},
     extra: (@Composable () -> Unit)? = null
 ) {
     var preview by remember(current) { mutableStateOf(current) }
     val brightness = AppSettings.state.wallpaperBrightness
+    val status by MonetiseStore.status.collectAsState()
+    val premium = status?.premiumActive() == true
+    var lockedPreset by remember { mutableStateOf<WallpaperPreset?>(null) }
     ModalBottomSheet(
         onDismissRequest = onDismiss,
         sheetState = rememberModalBottomSheetState(skipPartiallyExpanded = true)
@@ -1067,7 +1133,14 @@ fun WallpaperSheet(
                 verticalArrangement = Arrangement.spacedBy(10.dp)
             ) {
                 items(WallpaperPresets, key = { it.id }) { preset ->
-                    WallpaperSwatch(preset, preset.id == preview) { preview = preset.id }
+                    val locked = preset.premium && !premium
+                    WallpaperSwatch(
+                        preset,
+                        selected = preset.id == preview && !locked,
+                        locked = locked
+                    ) {
+                        if (locked) lockedPreset = preset else preview = preset.id
+                    }
                 }
             }
 
@@ -1076,10 +1149,26 @@ fun WallpaperSheet(
                 OutlinedButton(onClick = onDismiss, modifier = Modifier.weight(1f)) {
                     Text(tr("Cancel"))
                 }
+                val previewLocked = isPremiumWallpaper(preview) && !premium
                 Button(
-                    onClick = { onPick(preview); onDismiss() },
+                    onClick = {
+                        if (previewLocked) {
+                            lockedPreset = wallpaperPreset(preview)
+                        } else {
+                            onPick(preview); onDismiss()
+                        }
+                    },
                     modifier = Modifier.weight(1f)
                 ) { Text("Set background") }
+            }
+            if (lockedPreset != null) {
+                val locked = lockedPreset!!
+                PremiumLockDialog(
+                    title = "${locked.label} is a Premium background",
+                    body = "Premium chat backgrounds are part of HolidayLink Premium. Get Premium to unlock them.",
+                    onDismiss = { lockedPreset = null },
+                    onOpenPremium = { lockedPreset = null; onDismiss(); onOpenPremium() }
+                )
             }
             if (extra != null) {
                 Spacer(Modifier.height(10.dp))

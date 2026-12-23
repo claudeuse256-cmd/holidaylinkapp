@@ -93,6 +93,7 @@ import androidx.compose.material3.TextButton
 import androidx.compose.runtime.Composable
 import androidx.compose.runtime.DisposableEffect
 import androidx.compose.runtime.LaunchedEffect
+import androidx.compose.runtime.collectAsState
 import androidx.compose.runtime.getValue
 import androidx.compose.runtime.key
 import androidx.compose.runtime.mutableIntStateOf
@@ -145,6 +146,7 @@ import org.holidaylink.app.ui.CallScreen
 import org.holidaylink.app.ui.MinimizedCallBubble
 import org.holidaylink.app.net.ChatItem
 import org.holidaylink.app.net.Me
+import org.holidaylink.app.net.MonetiseStore
 import org.holidaylink.app.net.Notifier
 import org.holidaylink.app.net.User
 import org.holidaylink.app.net.StatusUpdate
@@ -152,8 +154,14 @@ import org.holidaylink.app.push.PushTokens
 import org.holidaylink.app.phone.Countries
 import org.holidaylink.app.phone.CountryCode
 import org.holidaylink.app.phone.PhoneNumbers
+import org.holidaylink.app.ui.AccessFeeScreen
 import org.holidaylink.app.ui.AiChatScreen
 import org.holidaylink.app.ui.AiProfileScreen
+import org.holidaylink.app.ui.AppIcons
+import org.holidaylink.app.ui.AppSplash
+import org.holidaylink.app.ui.ChatThemes
+import org.holidaylink.app.ui.PremiumSplashOverlay
+import org.holidaylink.app.ui.isPremiumWallpaper
 import org.holidaylink.app.ui.EventsScreen
 import org.holidaylink.app.ui.FeedScreen
 import org.holidaylink.app.ui.InviteScreen
@@ -169,6 +177,7 @@ import org.holidaylink.app.ui.ChatsScreen
 import org.holidaylink.app.ui.ContactsScreen
 import org.holidaylink.app.ui.UsersScreen
 import org.holidaylink.app.ui.MyProfileScreen
+import org.holidaylink.app.ui.PremiumCache
 import org.holidaylink.app.ui.BatteryOptimizationBanner
 import org.holidaylink.app.ui.NewChatScreen
 import org.holidaylink.app.ui.NotificationListScreen
@@ -371,7 +380,9 @@ private sealed interface Destination {
         /** Something shared into HolidayLink from another app, to post as a status. */
         val sharedUri: android.net.Uri? = null,
         val sharedIsVideo: Boolean = false,
-        val sharedText: String? = null
+        val sharedText: String? = null,
+        /** Open this exact update straight away (tapping a status mention in a chat). */
+        val statusId: String? = null
     ) : Destination
     data class ScheduledMessages(val chatId: String, val chatLabel: String) : Destination
     data object Store : Destination
@@ -720,6 +731,31 @@ private fun SignedInApp(
 
     val userId = me?.id ?: FirebaseBackend.uid.orEmpty()
 
+    // Access fee, premium and sticker state for this account. The cached copy paints instantly,
+    // then this refreshes on start and every minute so an admin change or a payment made
+    // elsewhere reaches the phone without a restart.
+    val monetise by MonetiseStore.status.collectAsState()
+    LaunchedEffect(userId) {
+        if (userId.isBlank()) return@LaunchedEffect
+        MonetiseStore.start(context, userId)
+        runCatching { MonetiseStore.refreshStickers(context) }
+        runCatching { MonetiseStore.refreshEffects(context, userId) }
+        runCatching { PremiumCache.warm() }
+        while (true) {
+            runCatching { MonetiseStore.refresh(context, userId) }
+            runCatching { MonetiseStore.refreshEffects(context, userId) }
+            delay(60_000)
+        }
+    }
+    // If premium ends (or a lifetime plan is revoked), a premium app icon quietly falls back
+    // to the default one, and premium-only themes, backgrounds and splashes go back to default.
+    LaunchedEffect(monetise?.premiumActive(), monetise?.access?.hasAccess) {
+        if (monetise != null) runCatching { AppIcons.enforcePremium(context) }
+        if (monetise != null && monetise?.premiumActive() != true) {
+            runCatching { resetFreeLooksAfterPremium() }
+        }
+    }
+
     // Real system notifications: create the channels and register this device's FCM token…
     LaunchedEffect(userId) {
         if (userId.isBlank()) return@LaunchedEffect
@@ -995,6 +1031,18 @@ private fun SignedInApp(
     // Navigation itself is a hard cut; any movement comes from the transition the user picked
     // in Settings > Animations, and the default is none.
     val settings = AppSettings.state
+    // Access fee gate: shown while the admin has the fee switched on and this account has no
+    // access. It stays hidden while the status is still unknown, so a flaky connection can
+    // never lock a paying user out.
+    val gateStatus = monetise
+    if (gateStatus != null && gateStatus.needsAccessGate()) {
+        AccessFeeScreen(
+            status = gateStatus,
+            initialPhone = me?.phone.orEmpty(),
+            onSignOut = onLoggedOut
+        )
+        return
+    }
     Box(Modifier.fillMaxSize()) {
     NavTransitionHost(
         transition = navTransitionOrNone(settings.transitionStyle, settings.animationsEnabled),
@@ -1049,7 +1097,9 @@ private fun SignedInApp(
                     onOpenGroupInfo = { push(Destination.GroupInfo(it)) },
                     onStartCall = { user, kind -> beginCall(user, kind) },
                     initialStatusReply = current.statusReply,
-                    onOpenStatus = { push(Destination.Status(false, it)) }
+                    onOpenStatus = { push(Destination.Status(false, it)) },
+                    onOpenPremium = { push(Destination.Subscription) },
+                    onOpenStatusMention = { statusId -> push(Destination.Status(statusId = statusId)) }
                 )
             }
         }
@@ -1060,7 +1110,8 @@ private fun SignedInApp(
             onBack = pop,
             onOpenUser = openDirectChat,
             onScheduled = { push(Destination.ScheduledMessages(current.chat.id, current.chat.title ?: "this chat")) },
-            onLeft = { while (stack.size > 1) stack.removeAt(stack.lastIndex) }
+            onLeft = { while (stack.size > 1) stack.removeAt(stack.lastIndex) },
+            onOpenPremium = { push(Destination.Subscription) }
         )
 
         is Destination.PersonProfile -> UserProfileScreen(
@@ -1072,7 +1123,8 @@ private fun SignedInApp(
                 openDirectChat(user)
             },
             onStartCall = { user, kind -> beginCall(user, kind) },
-            onOpenScheduled = { chatId, label -> push(Destination.ScheduledMessages(chatId, label)) }
+            onOpenScheduled = { chatId, label -> push(Destination.ScheduledMessages(chatId, label)) },
+            onOpenPremium = { push(Destination.Subscription) }
         )
 
         is Destination.ScheduledMessages -> ScheduledMessagesScreen(
@@ -1081,7 +1133,11 @@ private fun SignedInApp(
             onBack = pop
         )
 
-        Destination.MyProfile -> MyProfileScreen(api = api, onBack = pop)
+        Destination.MyProfile -> MyProfileScreen(
+            api = api,
+            onBack = pop,
+            onOpenPremium = { push(Destination.Subscription) }
+        )
 
         Destination.NewChat -> NewChatScreen(
             api = api,
@@ -1147,7 +1203,7 @@ private fun SignedInApp(
 
         Destination.Store -> org.holidaylink.app.ui.StoreScreen(api = api, onBack = pop)
 
-        Destination.Subscription -> SubscriptionScreen(onBack = pop)
+        Destination.Subscription -> SubscriptionScreen(onBack = pop, initialPhone = me?.phone.orEmpty())
 
         Destination.Feed -> FeedScreen(api = api, onBack = pop)
 
@@ -1170,6 +1226,7 @@ private fun SignedInApp(
             me = me,
             startWithComposer = current.startWithComposer,
             initialUserId = current.userId,
+            initialStatusId = current.statusId,
             sharedUri = current.sharedUri,
             sharedIsVideo = current.sharedIsVideo,
             sharedText = current.sharedText,
@@ -1190,52 +1247,6 @@ private fun SignedInApp(
                                     lastAt = null
                                 ),
                                 statusReply = status
-                            )
-                        )
-                    }
-                }
-            },
-            // Mention taps resolve the selected chat UID into the real profile screen.
-            onOpenProfile = { mentionedUid ->
-                scope.launch {
-                    val profile = runCatching { FirestoreChat.resolvePeer(mentionedUid) }.getOrNull()
-                    if (profile != null) push(Destination.PersonProfile(profile))
-                }
-            },
-            onOpenMention = { userId, groupChatId, label ->
-                scope.launch {
-                    if (!groupChatId.isNullOrBlank()) {
-                        val row = runCatching { FirebaseBackend.db.collection("chats").document(groupChatId).get().await() }.getOrNull()
-                        val title = (row?.getString("groupName") ?: row?.getString("name"))?.takeIf { it.isNotBlank() } ?: label
-                        val photo = row?.getString("groupIcon") ?: row?.getString("groupPhoto") ?: row?.getString("photo")
-                        push(
-                            Destination.Chat(
-                                chat = ChatItem(
-                                    id = groupChatId,
-                                    kind = "group",
-                                    title = title,
-                                    peer = null,
-                                    lastBody = null,
-                                    lastAt = null,
-                                    groupPhoto = photo
-                                )
-                            )
-                        )
-                    } else if (!userId.isNullOrBlank()) {
-                        val uid = FirebaseBackend.uid.orEmpty()
-                        if (uid.isBlank() || userId == uid) return@launch
-                        val profile = runCatching { FirestoreChat.resolvePeer(userId) }.getOrNull()
-                        val chatId = runCatching { FirestoreChat.startDirect(userId) }.getOrNull() ?: return@launch
-                        push(
-                            Destination.Chat(
-                                chat = ChatItem(
-                                    id = chatId,
-                                    kind = "direct",
-                                    title = profile?.displayName ?: label,
-                                    peer = profile ?: User(id = userId, displayName = label, username = ""),
-                                    lastBody = null,
-                                    lastAt = null
-                                )
                             )
                         )
                     }
@@ -1310,7 +1321,20 @@ private fun SignedInApp(
             }
         )
     }
+
+    // Short branded splash on launch when a Premium splash style is chosen.
+    PremiumSplashOverlay()
     }
+}
+
+/** After Premium ends: dial back every Premium-only look so nothing stays locked behind a paywall. */
+private fun resetFreeLooksAfterPremium() {
+    val s = AppSettings.state
+    if (ChatThemes.isPremiumTheme(s.chatTheme)) AppSettings.setChatTheme("default")
+    if (isPremiumWallpaper(s.chatWallpaperPreset)) AppSettings.setChatWallpaperPreset("default")
+    s.chatWallpaperPresets.filterValues { isPremiumWallpaper(it) }.keys.toList()
+        .forEach { chatId -> AppSettings.setChatWallpaperPresetFor(chatId, null) }
+    if (AppSplash.isPremiumSplash(s.splashStyle)) AppSettings.setSplashStyle("default")
 }
 
 /** Study Buddy open_page targets mapped onto native destinations. */

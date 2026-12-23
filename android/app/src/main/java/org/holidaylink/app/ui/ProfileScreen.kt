@@ -50,6 +50,7 @@ import androidx.compose.material3.TopAppBar
 import androidx.compose.material3.TopAppBarDefaults
 import androidx.compose.runtime.Composable
 import androidx.compose.runtime.LaunchedEffect
+import androidx.compose.runtime.collectAsState
 import androidx.compose.runtime.getValue
 import androidx.compose.runtime.mutableStateOf
 import androidx.compose.runtime.remember
@@ -70,9 +71,11 @@ import org.holidaylink.app.data.ProfileCache
 import org.holidaylink.app.media.MediaPicker
 import org.holidaylink.app.media.MediaEditor
 import org.holidaylink.app.net.Api
+import org.holidaylink.app.net.Cloudinary
 import org.holidaylink.app.net.FirebaseBackend
 import org.holidaylink.app.net.Imgbb
 import org.holidaylink.app.net.Me
+import org.holidaylink.app.net.MonetiseStore
 import org.holidaylink.app.phone.Countries
 import org.holidaylink.app.phone.PhoneNumbers
 
@@ -84,10 +87,12 @@ import org.holidaylink.app.phone.PhoneNumbers
  */
 @OptIn(ExperimentalMaterial3Api::class)
 @Composable
-fun MyProfileScreen(api: Api, onBack: () -> Unit) {
+fun MyProfileScreen(api: Api, onBack: () -> Unit, onOpenPremium: () -> Unit = {}) {
     val context = LocalContext.current
     val scope = rememberCoroutineScope()
     val snackbar = remember { SnackbarHostState() }
+    val monetise by MonetiseStore.status.collectAsState()
+    val premium = monetise?.premiumActive() == true
     val prefs = remember(context) {
         context.getSharedPreferences(AppConfig.PREFS, android.content.Context.MODE_PRIVATE)
     }
@@ -101,6 +106,7 @@ fun MyProfileScreen(api: Api, onBack: () -> Unit) {
     var saving by remember { mutableStateOf(false) }
     var confirmRemovePhoto by remember { mutableStateOf(false) }
     var avatarEditBytes by remember { mutableStateOf<ByteArray?>(null) }
+    var lockedGif by remember { mutableStateOf(false) }
     var avatarZoom by remember { mutableStateOf(1f) }
     var avatarOffsetX by remember { mutableStateOf(0f) }
     var avatarOffsetY by remember { mutableStateOf(0f) }
@@ -206,12 +212,46 @@ fun MyProfileScreen(api: Api, onBack: () -> Unit) {
         ActivityResultContracts.PickVisualMedia()
     ) { uri ->
         if (uri != null) {
-            scope.launch {
-                saving = true
-                avatarEditBytes = MediaPicker.imageJpegBytes(context, uri)
-                avatarZoom = 1f; avatarOffsetX = 0f; avatarOffsetY = 0f
-                saving = false
-                if (avatarEditBytes == null) snackbar.showSnackbar("That image couldn't be read. Try another one.")
+            val mime = context.contentResolver.getType(uri).orEmpty()
+            if (mime == "image/gif") {
+                if (!premium) {
+                    // Animated (GIF) profile photos are a Premium perk.
+                    lockedGif = true
+                } else {
+                    scope.launch {
+                        saving = true
+                        runCatching {
+                            val file = java.io.File(context.cacheDir, "avatar_${System.currentTimeMillis()}.gif")
+                            context.contentResolver.openInputStream(uri)?.use { input ->
+                                file.outputStream().use { input.copyTo(it) }
+                            } ?: error("That image couldn't be read.")
+                            try {
+                                if (file.length() > 15L * 1024 * 1024) error("That GIF is too large (15 MB at most).")
+                                val link = Cloudinary.uploadFile(context, file, file.name, "image/gif")
+                                saveAvatarUrl(link)
+                                reload()
+                            } finally {
+                                file.delete()
+                            }
+                        }.onSuccess {
+                            snackbar.showSnackbar("Animated profile photo updated.")
+                        }.onFailure { err ->
+                            snackbar.showSnackbar(
+                                err.message?.takeIf { it.length < 90 }
+                                    ?: "We couldn't update your photo. Check your internet."
+                            )
+                        }
+                        saving = false
+                    }
+                }
+            } else {
+                scope.launch {
+                    saving = true
+                    avatarEditBytes = MediaPicker.imageJpegBytes(context, uri)
+                    avatarZoom = 1f; avatarOffsetX = 0f; avatarOffsetY = 0f
+                    saving = false
+                    if (avatarEditBytes == null) snackbar.showSnackbar("That image couldn't be read. Try another one.")
+                }
             }
         }
     }
@@ -256,7 +296,7 @@ fun MyProfileScreen(api: Api, onBack: () -> Unit) {
                     horizontalAlignment = Alignment.CenterHorizontally
                 ) {
                     Spacer(Modifier.height(16.dp))
-                    ProfileBannerHeader {
+                    ProfileBannerHeader(onOpenPremium = onOpenPremium) {
                     Box(contentAlignment = Alignment.BottomEnd) {
                         Avatar(
                             name = profile.displayName,
@@ -286,6 +326,7 @@ fun MyProfileScreen(api: Api, onBack: () -> Unit) {
                     }
                     }
                     VerifiedLine(org.holidaylink.app.net.FirebaseBackend.uid)
+                    PremiumLine(FirebaseBackend.uid)
 
                     if (saving) {
                         Spacer(Modifier.height(10.dp))
@@ -392,11 +433,15 @@ fun MyProfileScreen(api: Api, onBack: () -> Unit) {
                         }
                         Spacer(Modifier.height(20.dp))
                     } else {
-                        Text(
-                            profile.displayName,
-                            style = MaterialTheme.typography.headlineSmall,
-                            fontWeight = FontWeight.Bold
-                        )
+                        Row(verticalAlignment = Alignment.CenterVertically) {
+                            NameText(
+                                uid = FirebaseBackend.uid,
+                                text = profile.displayName,
+                                style = MaterialTheme.typography.headlineSmall,
+                                fontWeight = FontWeight.Bold
+                            )
+                            PremiumMark(FirebaseBackend.uid, 20.dp)
+                        }
                         if (profile.username.isNotBlank()) {
                             Text(
                                 "@${profile.username}",
@@ -567,6 +612,15 @@ fun MyProfileScreen(api: Api, onBack: () -> Unit) {
             dismissButton = {
                 TextButton(onClick = { confirmRemovePhoto = false }) { Text(tr("Cancel")) }
             }
+        )
+    }
+
+    if (lockedGif) {
+        PremiumLockDialog(
+            title = "Animated profile photo is a Premium feature",
+            body = "GIF profile photos that move are part of HolidayLink Premium. Get Premium to unlock them.",
+            onDismiss = { lockedGif = false },
+            onOpenPremium = { lockedGif = false; onOpenPremium() }
         )
     }
 }

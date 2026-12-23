@@ -437,6 +437,8 @@ fun StatusTextComposerPage(
     var voiceRecorder by remember { mutableStateOf<VoiceRecorder?>(null) }
     var voiceMs by remember { mutableLongStateOf(0L) }
     var voiceBlob by remember { mutableStateOf<String?>(null) }
+    // Premium clips longer than 60s do not fit in a Firestore document; kept on disk until uploaded.
+    var voiceFile by remember { mutableStateOf<File?>(null) }
 
     val voiceHandler = remember { Handler(Looper.getMainLooper()) }
 
@@ -525,7 +527,8 @@ fun StatusTextComposerPage(
 
     LaunchedEffect(voiceRecording) {
         if (voiceRecording) {
-            voiceRecorder = VoiceRecorder(context)
+            val premium = org.holidaylink.app.net.MonetiseStore.status.value?.premiumActive() == true
+            voiceRecorder = VoiceRecorder(context, if (premium) 300_000L else 60_000L)
 
             if (voiceRecorder?.start() == true) {
                 voiceMs = 0L
@@ -549,18 +552,27 @@ fun StatusTextComposerPage(
             voiceRecorder = null
 
             clip?.let {
-                if (it.durationMs > 60_000) {
-                    error = "Voice status too long (max 60 seconds)."
+                val maxVoiceMs = if (org.holidaylink.app.net.MonetiseStore.status.value?.premiumActive() == true) 300_000L else 60_000L
+                if (it.durationMs > maxVoiceMs) {
+                    error = "Voice status too long (max ${maxVoiceMs / 1000} seconds)."
                     runCatching { it.file.delete() }
                 } else {
-                    val bytes = it.file.readBytes()
-                    voiceBlob = android.util.Base64.encodeToString(
-                        bytes,
-                        android.util.Base64.NO_WRAP
-                    )
                     voiceMs = it.durationMs
                     error = ""
-                    runCatching { it.file.delete() }
+                    if (it.durationMs > 60_000L) {
+                        voiceBlob = null
+                        runCatching { voiceFile?.delete() }
+                        voiceFile = it.file
+                    } else {
+                        val bytes = it.file.readBytes()
+                        voiceBlob = android.util.Base64.encodeToString(
+                            bytes,
+                            android.util.Base64.NO_WRAP
+                        )
+                        runCatching { voiceFile?.delete() }
+                        voiceFile = null
+                        runCatching { it.file.delete() }
+                    }
                 }
             }
         }
@@ -589,7 +601,7 @@ fun StatusTextComposerPage(
             )
 
             IconButton(
-                enabled = (text.isNotBlank() || voiceBlob != null) &&
+                enabled = (text.isNotBlank() || voiceBlob != null || voiceFile != null) &&
                         !posting && !voiceRecording,
                 onClick = {
                     if (posting) return@IconButton
@@ -604,14 +616,17 @@ fun StatusTextComposerPage(
                                 text = text.trim(),
                                 mediaDataUrl = voiceBlob,
                                 mediaUri = null,
-                                mediaKind = if (voiceBlob != null) "voice" else "text",
+                                mediaKind = if (voiceBlob != null || voiceFile != null) "voice" else "text",
                                 fileName = "",
                                 voiceDurationMs = voiceMs,
+                                voiceFile = voiceFile,
                                 mentionedUserIds = selectedMentions.filter { !it.isGroup }.associate { it.id to it.handle },
                                 mentionedGroupIds = selectedMentions.filter { it.isGroup }.associate { it.id to it.label },
                                 musicUri = musicUri
                             )
                         }.onSuccess {
+                            runCatching { voiceFile?.delete() }
+                            voiceFile = null
                             onPosted()
                         }.onFailure {
                             posting = false
@@ -695,7 +710,7 @@ fun StatusTextComposerPage(
                             verticalAlignment = Alignment.CenterVertically
                         ) {
                             Text(
-                                (if (target.isGroup) "@${target.label}" else "@${target.label}"),
+                                target.label,
                                 style = MaterialTheme.typography.labelLarge,
                                 color = MaterialTheme.colorScheme.onPrimaryContainer
                             )
@@ -746,7 +761,7 @@ fun StatusTextComposerPage(
 
                     Text(
                         if (voiceRecording) "Stop (${formatSeconds(voiceMs)})"
-                        else if (voiceBlob != null) "Re-record voice"
+                        else if (voiceBlob != null || voiceFile != null) "Re-record voice"
                         else "Add voice"
                     )
                 }

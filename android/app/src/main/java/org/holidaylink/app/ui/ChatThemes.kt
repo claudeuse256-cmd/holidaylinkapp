@@ -14,13 +14,19 @@ import androidx.compose.foundation.layout.padding
 import androidx.compose.foundation.layout.width
 import androidx.compose.foundation.lazy.LazyRow
 import androidx.compose.foundation.lazy.items
+import androidx.compose.foundation.shape.CircleShape
 import androidx.compose.foundation.shape.RoundedCornerShape
+import androidx.compose.material.icons.Icons
+import androidx.compose.material.icons.filled.Lock
+import androidx.compose.material3.Icon
 import androidx.compose.material3.MaterialTheme
 import androidx.compose.material3.Slider
 import androidx.compose.material3.Text
 import androidx.compose.runtime.Composable
+import androidx.compose.runtime.collectAsState
 import androidx.compose.runtime.getValue
 import androidx.compose.runtime.mutableFloatStateOf
+import androidx.compose.runtime.mutableStateOf
 import androidx.compose.runtime.remember
 import androidx.compose.runtime.setValue
 import androidx.compose.ui.Alignment
@@ -32,6 +38,7 @@ import androidx.compose.ui.graphics.luminance
 import androidx.compose.ui.graphics.toArgb
 import androidx.compose.ui.text.font.FontWeight
 import androidx.compose.ui.unit.dp
+import org.holidaylink.app.net.MonetiseStore
 
 /**
  * A colour scheme for the message bubbles. [mine] is the bubble for what you write; [other]
@@ -44,7 +51,9 @@ data class ChatTheme(
     val mine: Color? = null,
     val mineText: Color = Color.White,
     val other: Color? = null,
-    val otherText: Color = Color(0xFF1B1B1F)
+    val otherText: Color = Color(0xFF1B1B1F),
+    /** Premium themes unlock with HolidayLink Premium. */
+    val premium: Boolean = false
 )
 
 object ChatThemes {
@@ -58,8 +67,16 @@ object ChatThemes {
         ChatTheme("rose", "Rose", Color(0xFFD81B60), Color.White, Color(0xFFFCE4EC), Color(0xFF4A0A1E)),
         ChatTheme("violet", "Violet", Color(0xFF6A1B9A), Color.White, Color(0xFFF3E5F5), Color(0xFF2D0A3D)),
         ChatTheme("gold", "Gold", Color(0xFFF9A825), Color(0xFF2B2000), Color(0xFFFFF8E1), Color(0xFF3E2F00)),
-        ChatTheme("graphite", "Graphite", Color(0xFF455A64), Color.White, Color(0xFFECEFF1), Color(0xFF1C262B))
+        ChatTheme("graphite", "Graphite", Color(0xFF455A64), Color.White, Color(0xFFECEFF1), Color(0xFF1C262B)),
+        ChatTheme("royal", "Royal", Color(0xFF3F2B96), Color.White, Color(0xFFEDE7F6), Color(0xFF1A0B3D), premium = true),
+        ChatTheme("cherry", "Cherry", Color(0xFFC2185B), Color.White, Color(0xFFFFE4EC), Color(0xFF4A0718), premium = true),
+        ChatTheme("emerald", "Emerald", Color(0xFF047857), Color.White, Color(0xFFD1FAE5), Color(0xFF022C22), premium = true),
+        ChatTheme("midnight", "Midnight", Color(0xFF1E293B), Color.White, Color(0xFFE2E8F0), Color(0xFF0B1220), premium = true),
+        ChatTheme("coral", "Coral", Color(0xFFFF5C5C), Color.White, Color(0xFFFFE5E1), Color(0xFF4A0E0E), premium = true)
     )
+
+    /** True when [id] is one of the Premium-only themes. */
+    fun isPremiumTheme(id: String?): Boolean = presets.firstOrNull { it.id == id }?.premium == true
 
     /** "custom:RRGGBB" is a colour the user picked with the slider. */
     fun byId(id: String): ChatTheme {
@@ -98,8 +115,11 @@ object ChatThemes {
 
 /** Settings › Appearance › Chat theme: live preview, ready-made themes and a custom colour. */
 @Composable
-fun ChatThemePicker(selectedId: String, onSelect: (String) -> Unit) {
+fun ChatThemePicker(selectedId: String, onOpenPremium: () -> Unit = {}, onSelect: (String) -> Unit) {
     val current = ChatThemes.byId(selectedId)
+    val status by MonetiseStore.status.collectAsState()
+    val premium = status?.premiumActive() == true
+    var lockedTheme by remember { mutableStateOf<ChatTheme?>(null) }
     Column(Modifier.padding(horizontal = 16.dp, vertical = 10.dp)) {
         Column(
             Modifier
@@ -116,27 +136,59 @@ fun ChatThemePicker(selectedId: String, onSelect: (String) -> Unit) {
         LazyRow(horizontalArrangement = Arrangement.spacedBy(10.dp)) {
             items(ChatThemes.presets, key = { it.id }) { theme ->
                 val selected = theme.id == selectedId
-                Column(
-                    Modifier
-                        .width(92.dp)
-                        .clip(RoundedCornerShape(14.dp))
-                        .border(
-                            BorderStroke(if (selected) 2.dp else 1.dp, if (selected) MaterialTheme.colorScheme.primary else MaterialTheme.colorScheme.outlineVariant),
-                            RoundedCornerShape(14.dp)
+                val locked = theme.premium && !premium
+                Box(Modifier.width(92.dp)) {
+                    Column(
+                        Modifier
+                            .fillMaxWidth()
+                            .clip(RoundedCornerShape(14.dp))
+                            .border(
+                                BorderStroke(if (selected) 2.dp else 1.dp, if (selected) MaterialTheme.colorScheme.primary else MaterialTheme.colorScheme.outlineVariant),
+                                RoundedCornerShape(14.dp)
+                            )
+                            .clickable {
+                                if (locked) lockedTheme = theme else onSelect(theme.id)
+                            }
+                            .padding(8.dp),
+                        verticalArrangement = Arrangement.spacedBy(4.dp)
+                    ) {
+                        PreviewBubble("Hi", mine = false, theme = theme, compact = true)
+                        PreviewBubble("Hello", mine = true, theme = theme, compact = true)
+                        Text(
+                            theme.name,
+                            style = MaterialTheme.typography.labelSmall,
+                            fontWeight = if (selected) FontWeight.Bold else FontWeight.Normal
                         )
-                        .clickable { onSelect(theme.id) }
-                        .padding(8.dp),
-                    verticalArrangement = Arrangement.spacedBy(4.dp)
-                ) {
-                    PreviewBubble("Hi", mine = false, theme = theme, compact = true)
-                    PreviewBubble("Hello", mine = true, theme = theme, compact = true)
-                    Text(
-                        theme.name,
-                        style = MaterialTheme.typography.labelSmall,
-                        fontWeight = if (selected) FontWeight.Bold else FontWeight.Normal
-                    )
+                    }
+                    if (locked) {
+                        Box(
+                            Modifier
+                                .align(Alignment.TopEnd)
+                                .padding(5.dp)
+                                .size(20.dp)
+                                .clip(CircleShape)
+                                .background(MaterialTheme.colorScheme.primary),
+                            contentAlignment = Alignment.Center
+                        ) {
+                            Icon(
+                                Icons.Default.Lock,
+                                contentDescription = "Premium theme",
+                                tint = MaterialTheme.colorScheme.onPrimary,
+                                modifier = Modifier.size(12.dp)
+                            )
+                        }
+                    }
                 }
             }
+        }
+        if (lockedTheme != null) {
+            val locked = lockedTheme!!
+            PremiumLockDialog(
+                title = "${locked.name} is a Premium theme",
+                body = "Premium chat themes are part of HolidayLink Premium. Get Premium to unlock them.",
+                onDismiss = { lockedTheme = null },
+                onOpenPremium = { lockedTheme = null; onOpenPremium() }
+            )
         }
         Spacer(Modifier.height(14.dp))
         Text("Custom colour", style = MaterialTheme.typography.labelLarge)

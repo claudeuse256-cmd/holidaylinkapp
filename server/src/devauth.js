@@ -10,6 +10,7 @@ export const verifyDev = (t) => { if (!secret() || !t || !t.includes('.')) retur
   try { const p = JSON.parse(Buffer.from(b, 'base64url').toString()); return p.exp > Date.now() ? p : null; } catch { return null; } };
 /** Returns a temporary password for a new account, or null when the developer already has one. */
 export async function ensureDevAccount(db, F, uid) {
+  if (uid) await db().collection('users').doc(uid).set({ premium: true, premiumDeveloper: true }, { merge: true }).catch(() => {});
   const ref = db().collection('devAccounts').doc(uid); if ((await ref.get()).exists) return null;
   const raw = crypto.randomBytes(5).toString('hex').toUpperCase(), temp = raw.slice(0, 5) + '-' + raw.slice(5);
   await ref.set({ passHash: hashPw(temp), mustChange: true, createdAt: F.Timestamp.now() }); return temp;
