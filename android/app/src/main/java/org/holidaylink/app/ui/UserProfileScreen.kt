@@ -253,8 +253,8 @@ fun UserProfileScreen(
                     },
                     onAvatar = { shown.avatarUrl?.takeIf { it.isNotBlank() }?.let { viewerUrl = it } }
                 )
-                VerifiedLine(shown.id)
                 PremiumLine(shown.id)
+                VerifiedLine(shown.id)
 
                 // Three round actions, Telegram-style, centred under the photo.
                 Row(

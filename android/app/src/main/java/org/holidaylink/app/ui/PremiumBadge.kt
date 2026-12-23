@@ -1,11 +1,16 @@
 package org.holidaylink.app.ui
 
 import android.content.Context
+import androidx.compose.foundation.background
 import androidx.compose.foundation.layout.Arrangement
+import androidx.compose.foundation.layout.Box
 import androidx.compose.foundation.layout.Row
 import androidx.compose.foundation.layout.Spacer
+import androidx.compose.foundation.layout.fillMaxWidth
+import androidx.compose.foundation.layout.padding
 import androidx.compose.foundation.layout.size
 import androidx.compose.foundation.layout.width
+import androidx.compose.foundation.shape.RoundedCornerShape
 import androidx.compose.material.icons.Icons
 import androidx.compose.material.icons.filled.WorkspacePremium
 import androidx.compose.material3.Icon
@@ -20,6 +25,8 @@ import androidx.compose.runtime.remember
 import androidx.compose.runtime.setValue
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
+import androidx.compose.ui.draw.clip
+import androidx.compose.ui.graphics.Brush
 import androidx.compose.ui.graphics.Color
 import androidx.compose.ui.text.font.FontWeight
 import androidx.compose.ui.unit.Dp
@@ -148,7 +155,7 @@ fun PremiumMark(uid: String?, size: Dp = 16.dp, tint: Color = Color(0xFFE6A700))
     }
 }
 
-/** Centered "HolidayLink Premium" line used on profile headers, below the verified line. */
+/** Centered "HolidayLink Premium" pill used at the top of profile headers. */
 @Composable
 fun PremiumLine(uid: String?) {
     if (uid.isNullOrBlank()) return
@@ -160,20 +167,29 @@ fun PremiumLine(uid: String?) {
         if (live == null && cached == null) cached = PremiumCache.load(uid)
     }
     if (live ?: (cached == true)) {
-        Row(verticalAlignment = Alignment.CenterVertically, horizontalArrangement = Arrangement.Center) {
-            Icon(
-                Icons.Filled.WorkspacePremium,
-                contentDescription = null,
-                tint = Color(0xFFE6A700),
-                modifier = Modifier.size(16.dp)
-            )
-            Spacer(Modifier.width(5.dp))
-            Text(
-                "HolidayLink Premium",
-                style = MaterialTheme.typography.bodySmall,
-                color = Color(0xFFB07A00),
-                fontWeight = FontWeight.SemiBold
-            )
+        Box(Modifier.fillMaxWidth(), contentAlignment = Alignment.Center) {
+            Row(
+                Modifier
+                    .clip(RoundedCornerShape(50))
+                    .background(Brush.horizontalGradient(listOf(Color(0xFFFFF4CC), Color(0xFFFFD86B))))
+                    .padding(horizontal = 12.dp, vertical = 5.dp),
+                verticalAlignment = Alignment.CenterVertically,
+                horizontalArrangement = Arrangement.Center
+            ) {
+                Icon(
+                    Icons.Filled.WorkspacePremium,
+                    contentDescription = null,
+                    tint = Color(0xFF8A5A00),
+                    modifier = Modifier.size(15.dp)
+                )
+                Spacer(Modifier.width(5.dp))
+                Text(
+                    "HolidayLink Premium",
+                    style = MaterialTheme.typography.bodySmall,
+                    color = Color(0xFF7A5200),
+                    fontWeight = FontWeight.Bold
+                )
+            }
         }
     }
 }

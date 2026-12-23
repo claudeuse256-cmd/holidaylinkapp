@@ -22,9 +22,9 @@ import androidx.compose.foundation.Image
 import androidx.compose.foundation.background
 import androidx.compose.foundation.clickable
 import androidx.compose.foundation.layout.Box
+import androidx.compose.foundation.layout.BoxWithConstraints
 import androidx.compose.foundation.layout.Column
 import androidx.compose.foundation.layout.Spacer
-import androidx.compose.foundation.layout.aspectRatio
 import androidx.compose.foundation.layout.fillMaxSize
 import androidx.compose.foundation.layout.fillMaxWidth
 import androidx.compose.foundation.layout.height
@@ -187,9 +187,17 @@ private fun LiveBanner(source: String, modifier: Modifier) {
         }
     }
     AndroidView(
-        modifier = modifier,
+        modifier = modifier.clipToBounds(),
         factory = { context ->
             val texture = TextureView(context)
+            val videoW = intArrayOf(0)
+            val videoH = intArrayOf(0)
+            fun applyCrop() {
+                if (videoW[0] > 0 && videoH[0] > 0) fillCrop(texture, videoW[0], videoH[0])
+            }
+            texture.addOnLayoutChangeListener { _, l, t, r, b, ol, ot, or, ob ->
+                if (r - l != or - ol || b - t != ob - ot || videoW[0] == 0) texture.post { applyCrop() }
+            }
             texture.surfaceTextureListener = object : TextureView.SurfaceTextureListener {
                 override fun onSurfaceTextureAvailable(st: SurfaceTexture, width: Int, height: Int) {
                     runCatching {
@@ -199,14 +207,23 @@ private fun LiveBanner(source: String, modifier: Modifier) {
                         player.setSurface(Surface(st))
                         player.isLooping = true
                         player.setVolume(0f, 0f)
-                        player.setOnVideoSizeChangedListener { _, vw, vh -> fillCrop(texture, vw, vh) }
-                        player.setOnPreparedListener { it.start() }
+                        player.setOnVideoSizeChangedListener { _, vw, vh ->
+                            videoW[0] = vw
+                            videoH[0] = vh
+                            texture.post { applyCrop() }
+                        }
+                        player.setOnPreparedListener {
+                            it.start()
+                            texture.post { applyCrop() }
+                        }
                         player.setOnErrorListener { _, _, _ -> true }
                         player.prepareAsync()
                     }
                 }
 
-                override fun onSurfaceTextureSizeChanged(st: SurfaceTexture, width: Int, height: Int) {}
+                override fun onSurfaceTextureSizeChanged(st: SurfaceTexture, width: Int, height: Int) {
+                    texture.post { applyCrop() }
+                }
 
                 override fun onSurfaceTextureDestroyed(st: SurfaceTexture): Boolean {
                     runCatching { holder[0]?.release() }
@@ -221,16 +238,23 @@ private fun LiveBanner(source: String, modifier: Modifier) {
     )
 }
 
-/** TextureView stretches the video over itself; scale one side up so it is cropped to fill instead. */
+/**
+ * TextureView stretches the video over itself; scale one side up so it is cropped to fill instead
+ * (a portrait video fills the landscape banner without making it taller, exactly like the website).
+ */
 private fun fillCrop(view: TextureView, vw: Int, vh: Int) {
     if (vw <= 0 || vh <= 0 || view.width <= 0 || view.height <= 0) return
     val viewRatio = view.width.toFloat() / view.height
     val videoRatio = vw.toFloat() / vh
     val matrix = Matrix()
     if (videoRatio > viewRatio) matrix.setScale(videoRatio / viewRatio, 1f, view.width / 2f, view.height / 2f)
-    else matrix.setScale(1f, viewRatio / videoRatio, view.width / 2f, view.height / 2f)
+    else if (videoRatio < viewRatio) matrix.setScale(1f, viewRatio / videoRatio, view.width / 2f, view.height / 2f)
     view.setTransform(matrix)
 }
+
+/** Banner height: always 16:7 like the website cover, capped so a banner never floods the profile. */
+private fun bannerHeight(maxWidth: androidx.compose.ui.unit.Dp): androidx.compose.ui.unit.Dp =
+    minOf(maxWidth * 7f / 16f, 220.dp)
 
 /** Banner picture or live banner, cropped to fill the space it is given. */
 @Composable
@@ -242,12 +266,15 @@ fun BannerMedia(url: String, modifier: Modifier) {
 /** Other people's profile: the banner with the photo overlapping its bottom edge, then room for the half that hangs below. */
 @Composable
 fun BannerHeroTop(url: String, avatar: @Composable () -> Unit) {
-    Box(Modifier.fillMaxWidth()) {
-        BannerMedia(url, Modifier.fillMaxWidth().aspectRatio(16f / 7f))
-        Box(
-            Modifier.align(Alignment.BottomCenter).offset(y = 52.dp)
-                .background(MaterialTheme.colorScheme.surface, CircleShape).padding(4.dp)
-        ) { avatar() }
+    BoxWithConstraints(Modifier.fillMaxWidth()) {
+        val h = bannerHeight(maxWidth)
+        Box(Modifier.fillMaxWidth().height(h)) {
+            BannerMedia(url, Modifier.fillMaxSize().clipToBounds())
+            Box(
+                Modifier.align(Alignment.BottomCenter).offset(y = 52.dp)
+                    .background(MaterialTheme.colorScheme.surface, CircleShape).padding(4.dp)
+            ) { avatar() }
+        }
     }
     Spacer(Modifier.height(64.dp))
 }
@@ -349,50 +376,53 @@ fun ProfileBannerHeader(onOpenPremium: () -> Unit = {}, avatar: @Composable () -
     }
     val pick = { picker.launch(PickVisualMediaRequest(ActivityResultContracts.PickVisualMedia.ImageAndVideo)) }
     Column(Modifier.fillMaxWidth()) {
-        Box(Modifier.fillMaxWidth()) {
-            Box(
-                Modifier.fillMaxWidth().aspectRatio(16f / 7f).clip(RoundedCornerShape(16.dp))
-                    .background(MaterialTheme.colorScheme.surfaceVariant).clickable { pick() },
-                contentAlignment = Alignment.Center
-            ) {
-                val current = url
-                if (current != null) {
-                    BannerMedia(current, Modifier.fillMaxSize())
-                } else {
-                    Column(horizontalAlignment = Alignment.CenterHorizontally) {
-                        Icon(Icons.Default.AddPhotoAlternate, null, Modifier.size(36.dp), tint = MaterialTheme.colorScheme.onSurfaceVariant)
-                        Text("Add a banner", style = MaterialTheme.typography.labelLarge, color = MaterialTheme.colorScheme.onSurfaceVariant)
-                        Text(
-                            "A photo, or a live video (up to ${if (premium) "60 s" else "15 s"})",
-                            style = MaterialTheme.typography.bodySmall,
-                            color = MaterialTheme.colorScheme.onSurfaceVariant
-                        )
+        BoxWithConstraints(Modifier.fillMaxWidth()) {
+            val h = bannerHeight(maxWidth)
+            Box(Modifier.fillMaxWidth().height(h)) {
+                Box(
+                    Modifier.fillMaxSize().clip(RoundedCornerShape(16.dp))
+                        .background(MaterialTheme.colorScheme.surfaceVariant).clickable { pick() },
+                    contentAlignment = Alignment.Center
+                ) {
+                    val current = url
+                    if (current != null) {
+                        BannerMedia(current, Modifier.fillMaxSize().clipToBounds())
+                    } else {
+                        Column(horizontalAlignment = Alignment.CenterHorizontally) {
+                            Icon(Icons.Default.AddPhotoAlternate, null, Modifier.size(36.dp), tint = MaterialTheme.colorScheme.onSurfaceVariant)
+                            Text("Add a banner", style = MaterialTheme.typography.labelLarge, color = MaterialTheme.colorScheme.onSurfaceVariant)
+                            Text(
+                                "A photo, or a live video (up to ${if (premium) "60 s" else "15 s"})",
+                                style = MaterialTheme.typography.bodySmall,
+                                color = MaterialTheme.colorScheme.onSurfaceVariant
+                            )
+                        }
                     }
+                    Box(
+                        Modifier.align(Alignment.TopEnd).padding(8.dp).size(36.dp).clip(CircleShape).background(MaterialTheme.colorScheme.primary),
+                        contentAlignment = Alignment.Center
+                    ) { Icon(Icons.Default.CameraAlt, "Change banner", tint = MaterialTheme.colorScheme.onPrimary, modifier = Modifier.size(20.dp)) }
+                    if (current != null && uid != null) {
+                        Box(
+                            Modifier.align(Alignment.TopStart).padding(8.dp).size(36.dp).clip(CircleShape)
+                                .background(Color(0x99000000))
+                                .clickable(enabled = !busy) {
+                                    scope.launch {
+                                        runCatching { FirebaseBackend.db.collection("users").document(uid).update("bannerUrl", FieldValue.delete()).await() }
+                                            .onSuccess { BannerCache.remember(uid, ""); url = null }
+                                            .onFailure { message = "Could not remove the banner." }
+                                    }
+                                },
+                            contentAlignment = Alignment.Center
+                        ) { Icon(Icons.Default.Close, "Remove banner", tint = Color.White, modifier = Modifier.size(20.dp)) }
+                    }
+                    if (busy) CircularProgressIndicator(Modifier.size(32.dp))
                 }
                 Box(
-                    Modifier.align(Alignment.TopEnd).padding(8.dp).size(36.dp).clip(CircleShape).background(MaterialTheme.colorScheme.primary),
-                    contentAlignment = Alignment.Center
-                ) { Icon(Icons.Default.CameraAlt, "Change banner", tint = MaterialTheme.colorScheme.onPrimary, modifier = Modifier.size(20.dp)) }
-                if (current != null && uid != null) {
-                    Box(
-                        Modifier.align(Alignment.TopStart).padding(8.dp).size(36.dp).clip(CircleShape)
-                            .background(Color(0x99000000))
-                            .clickable(enabled = !busy) {
-                                scope.launch {
-                                    runCatching { FirebaseBackend.db.collection("users").document(uid).update("bannerUrl", FieldValue.delete()).await() }
-                                        .onSuccess { BannerCache.remember(uid, ""); url = null }
-                                        .onFailure { message = "Could not remove the banner." }
-                                }
-                            },
-                        contentAlignment = Alignment.Center
-                    ) { Icon(Icons.Default.Close, "Remove banner", tint = Color.White, modifier = Modifier.size(20.dp)) }
-                }
-                if (busy) CircularProgressIndicator(Modifier.size(32.dp))
+                    Modifier.align(Alignment.BottomCenter).offset(y = 60.dp)
+                        .background(MaterialTheme.colorScheme.surface, CircleShape).padding(4.dp)
+                ) { avatar() }
             }
-            Box(
-                Modifier.align(Alignment.BottomCenter).offset(y = 60.dp)
-                    .background(MaterialTheme.colorScheme.surface, CircleShape).padding(4.dp)
-            ) { avatar() }
         }
         Spacer(Modifier.height(68.dp))
         if (message.isNotBlank()) Text(message, color = MaterialTheme.colorScheme.error, style = MaterialTheme.typography.bodySmall)

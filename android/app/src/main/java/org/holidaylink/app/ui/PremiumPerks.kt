@@ -195,6 +195,7 @@ fun PremiumStyleChooser(uid: String) {
 
     val effect = PremiumLooks.nameEffectOf(uid)
     val ring = PremiumLooks.ringOf(uid)
+    val scheme = MaterialTheme.colorScheme
 
     fun save(nextEffect: String, nextRing: String) {
         if (saving || uid.isBlank()) return
@@ -213,13 +214,13 @@ fun PremiumStyleChooser(uid: String) {
         }
     }
 
-    Column(Modifier.fillMaxWidth().padding(horizontal = 4.dp)) {
+    Column(Modifier.fillMaxWidth()) {
         Row(
             Modifier
                 .fillMaxWidth()
-                .clip(RoundedCornerShape(18.dp))
-                .background(Color.White.copy(alpha = 0.05f))
-                .border(1.dp, Color.White.copy(alpha = 0.12f), RoundedCornerShape(18.dp))
+                .clip(RoundedCornerShape(16.dp))
+                .background(scheme.surfaceContainerHigh)
+                .border(1.dp, scheme.outlineVariant.copy(alpha = 0.6f), RoundedCornerShape(16.dp))
                 .padding(14.dp),
             verticalAlignment = Alignment.CenterVertically
         ) {
@@ -229,7 +230,7 @@ fun PremiumStyleChooser(uid: String) {
                 NameText(
                     uid = uid,
                     text = "Your name",
-                    color = Color.White,
+                    color = scheme.onSurface,
                     style = MaterialTheme.typography.titleMedium,
                     fontWeight = FontWeight.Bold,
                     maxLines = 1
@@ -237,16 +238,16 @@ fun PremiumStyleChooser(uid: String) {
                 Text(
                     if (premium) "This is how your name and photo ring look to others."
                     else "Unlock name effects and status rings with Premium.",
-                    color = Color.White.copy(alpha = 0.6f),
+                    color = scheme.onSurfaceVariant,
                     fontSize = 12.sp,
                     lineHeight = 16.sp
                 )
             }
-            if (saving) CircularProgressIndicator(Modifier.size(18.dp), color = Color(0xFFF5C443), strokeWidth = 2.dp)
+            if (saving) CircularProgressIndicator(Modifier.size(18.dp), color = scheme.primary, strokeWidth = 2.dp)
         }
 
         Spacer(Modifier.height(14.dp))
-        Text("Name effect", color = Color.White.copy(alpha = 0.72f), fontSize = 12.sp, fontWeight = FontWeight.SemiBold)
+        Text("Name effect", color = scheme.onSurfaceVariant, fontSize = 12.sp, fontWeight = FontWeight.SemiBold)
         Spacer(Modifier.height(6.dp))
         LazyRow(horizontalArrangement = Arrangement.spacedBy(8.dp)) {
             items(PremiumLooks.nameEffects, key = { it.id.ifBlank { "none" } }) { opt ->
@@ -256,13 +257,13 @@ fun PremiumStyleChooser(uid: String) {
                 Box(
                     Modifier
                         .clip(shape)
-                        .background(if (selected) Color.White.copy(alpha = 0.14f) else Color.White.copy(alpha = 0.05f))
-                        .border(if (selected) 1.5.dp else 1.dp, if (selected) Color(0xFFF5C443) else Color.White.copy(alpha = 0.14f), shape)
+                        .background(if (selected) scheme.primary.copy(alpha = 0.14f) else scheme.surfaceContainerHigh)
+                        .border(if (selected) 1.5.dp else 1.dp, if (selected) scheme.primary else scheme.outlineVariant.copy(alpha = 0.6f), shape)
                         .clickable(enabled = !saving && !selected) { save(opt.id, ring) }
                         .padding(horizontal = 12.dp, vertical = 8.dp)
                 ) {
                     if (colors == null) {
-                        Text(opt.label, color = Color.White, fontSize = 13.sp, fontWeight = FontWeight.SemiBold)
+                        Text(opt.label, color = scheme.onSurface, fontSize = 13.sp, fontWeight = FontWeight.SemiBold)
                     } else {
                         Text(
                             opt.label,
@@ -275,7 +276,7 @@ fun PremiumStyleChooser(uid: String) {
         }
 
         Spacer(Modifier.height(14.dp))
-        Text("Status ring", color = Color.White.copy(alpha = 0.72f), fontSize = 12.sp, fontWeight = FontWeight.SemiBold)
+        Text("Status ring", color = scheme.onSurfaceVariant, fontSize = 12.sp, fontWeight = FontWeight.SemiBold)
         Spacer(Modifier.height(6.dp))
         LazyRow(horizontalArrangement = Arrangement.spacedBy(10.dp)) {
             items(PremiumLooks.statusRings, key = { it.id.ifBlank { "none" } }) { opt ->
@@ -294,11 +295,11 @@ fun PremiumStyleChooser(uid: String) {
                             .clip(CircleShape)
                             .then(
                                 if (colors != null) Modifier.border(3.dp, Brush.sweepGradient(colors), CircleShape)
-                                else Modifier.border(2.dp, Color.White.copy(alpha = 0.28f), CircleShape)
+                                else Modifier.border(2.dp, scheme.outline.copy(alpha = 0.6f), CircleShape)
                             )
                             .padding(4.dp)
                             .clip(CircleShape)
-                            .background(Color.White.copy(alpha = 0.12f)),
+                            .background(scheme.surfaceContainerHighest),
                         contentAlignment = Alignment.Center
                     ) {
                         Box(
@@ -306,15 +307,15 @@ fun PremiumStyleChooser(uid: String) {
                                 .size(24.dp)
                                 .clip(CircleShape)
                                 .background(
-                                    if (selected) Color(0xFFF5C443)
-                                    else Color.White.copy(alpha = 0.25f)
+                                    if (selected) scheme.primary
+                                    else scheme.onSurface.copy(alpha = 0.22f)
                                 )
                         )
                     }
                     Spacer(Modifier.height(4.dp))
                     Text(
                         opt.label,
-                        color = if (selected) Color(0xFFF5C443) else Color.White.copy(alpha = 0.8f),
+                        color = if (selected) scheme.primary else scheme.onSurfaceVariant,
                         fontSize = 11.sp,
                         fontWeight = if (selected) FontWeight.Bold else FontWeight.Normal
                     )
@@ -324,10 +325,10 @@ fun PremiumStyleChooser(uid: String) {
 
         if (error.isNotBlank()) {
             Spacer(Modifier.height(8.dp))
-            Text(error, color = Color(0xFFFF8A80), fontSize = 12.sp)
+            Text(error, color = scheme.error, fontSize = 12.sp)
         } else if (message.isNotBlank()) {
             Spacer(Modifier.height(8.dp))
-            Text(message, color = Color(0xFF7BE0A3), fontSize = 12.sp)
+            Text(message, color = scheme.primary, fontSize = 12.sp)
         }
     }
 }

@@ -283,9 +283,9 @@ fun SettingsHub(
         }
 
         SettingsSection("Preferences") {
+            SettingsNavRow("Appearance", Icons.Default.Palette, "Theme, text size, wallpaper", onClick = { onOpen(SettingsRoute.Appearance) })
             LocationSettingRow()
             SettingsNavRow("Notifications", Icons.Default.Notifications, "Messages, calls, status, AI", onClick = { onOpen(SettingsRoute.Notifications) })
-            SettingsNavRow("Appearance", Icons.Default.Palette, "Theme, text size, wallpaper", onClick = { onOpen(SettingsRoute.Appearance) })
             SettingsNavRow("App icon", Icons.Default.Apps, "Change the HolidayLink icon on your phone", onClick = { onOpen(SettingsRoute.AppIcon) })
             SettingsNavRow("Animations", Icons.Default.Animation, "Pick a screen transition and preview it", onClick = { onOpen(SettingsRoute.Animations) })
             SettingsNavRow("Data and storage", Icons.Default.Storage, "Storage, cache, downloads", onClick = { onOpen(SettingsRoute.DataStorage) })

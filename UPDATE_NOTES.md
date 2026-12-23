@@ -6,6 +6,10 @@
 - My status now shows an eye icon with "Seen by N". Tap it and the viewers sheet peeks up from the bottom; tap its header to expand it and tap outside to close.
 - Mentions work like WhatsApp: nothing about a mention is shown on the status itself. The mentioned person or group gets a tappable card in their chat that opens that status.
 - Video trimming now shows a white playhead line on the filmstrip that moves with the preview; tap the strip to jump there.
+- HolidayLink Premium redesigned to match the app theme: a slowly spinning 3D Premium star above the page, plans right under the title, and a rounded feature list.
+- Premium badge now sits at the top of profiles as a gold pill, above the verified line.
+- Profile banners are always a 16:7 cover: portrait videos and pictures are cropped to fill, never stretched or given extra height.
+- Settings > Preferences now lists Appearance first.
 - Premium plans with extra perks, including 5-minute voice statuses and a premium badge.
 - User typing name display in group
 - Motion-style sticker packs: added Orangoutang, OwledDidi, SnappyCrab, and UtyaDuck packs with in-chat pack picker.

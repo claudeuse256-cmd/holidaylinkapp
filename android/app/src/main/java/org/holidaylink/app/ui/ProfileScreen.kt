@@ -325,8 +325,8 @@ fun MyProfileScreen(api: Api, onBack: () -> Unit, onOpenPremium: () -> Unit = {}
                         }
                     }
                     }
-                    VerifiedLine(org.holidaylink.app.net.FirebaseBackend.uid)
                     PremiumLine(FirebaseBackend.uid)
+                    VerifiedLine(org.holidaylink.app.net.FirebaseBackend.uid)
 
                     if (saving) {
                         Spacer(Modifier.height(10.dp))
