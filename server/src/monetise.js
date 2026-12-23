@@ -101,11 +101,14 @@ export function mountMonetise(app, { db, guard, admin, normalizePhone }) {
     return String(data?.reference || data?.id || data?.txn_id || data?.transaction_id || data?.data?.id || data?.data?.reference || '').trim();
   }
 
-  function signatureOk(req, raw) {
+  function signatureOk(req) {
     const secret = String(process.env.PESAJET_WEBHOOK_SECRET || '').trim();
     if (!secret) return true;
-    const got = String(req.headers['x-pesajet-signature'] || req.headers['x-signature'] || '');
-    const expect = crypto.createHmac('sha256', secret).update(raw).digest('hex');
+    const b = req.body && typeof req.body === 'object' ? req.body : {};
+    const got = String(req.headers['x-webhook-signature'] || req.headers['x-pesajet-signature'] || req.headers['x-signature'] || b.signature || '');
+    if (!got) return false;
+    const { signature: _sig, ...clean } = b;
+    const expect = crypto.createHmac('sha256', secret).update(JSON.stringify(clean)).digest('hex');
     return got === expect || got === `sha256=${expect}`;
   }
 
@@ -361,6 +364,7 @@ export function mountMonetise(app, { db, guard, admin, normalizePhone }) {
 
       const reference = `HL-${Date.now()}-${crypto.randomUUID().slice(0, 8)}`;
       const payload = {
+        type: 'COLLECTION',
         amount, currency: 'UGX', reference, phoneNumber: phone, description: label,
         metadata: { uid, type, planId: planId || null, toUid: toUid || null, app: 'holidaylink' },
       };
@@ -376,14 +380,21 @@ export function mountMonetise(app, { db, guard, admin, normalizePhone }) {
         const providerMsg = Array.isArray(data?.message) ? data.message.join('. ') : String(data?.message || '');
         return res.status(502).json({ error: 'PAYMENT_PROVIDER_ERROR', message: providerMsg || 'Could not start payment. Try again.' });
       }
+      const tx = data?.data && typeof data.data === 'object' && !Array.isArray(data.data) ? data.data : data;
+      const providerTxnId = String(tx?.transactionId || tx?.transaction_id || data?.transactionId || '').trim();
+      const providerRef = String(tx?.reference || data?.reference || '').trim();
       const finalRef = extractReference(data) || reference;
       const u = (await users().doc(uid).get()).data() || {};
       await payments().doc(finalRef).set({
         uid, name: String(u.name || ''), username: String(u.username || ''),
         type, planId: planId || null, label, days, lifetime, mode: mode || null,
         toUid: type === 'gift' ? toUid : null, toName: type === 'gift' ? toName : null, toUsername: type === 'gift' ? toUsername : null,
-        amount, currency: 'UGX', status: 'pending', phone, reference: finalRef, createdAt: iso(),
+        amount, currency: 'UGX', status: 'pending', phone, reference: finalRef,
+        providerTxnId, providerReference: providerRef,
+        createdAt: iso(),
       });
+      // PesaJet has no callback URL on create, so nudge a server-side recheck in case the app closes.
+      if (providerTxnId) setTimeout(() => reconcilePayment(finalRef).catch(() => {}), 45e3).unref?.();
       res.json({ checkoutUrl: extractCheckout(data), reference: finalRef, amount, currency: 'UGX', type, label });
     } catch (e) {
       console.error('[monetise/pay/start]', e.message);
@@ -391,46 +402,67 @@ export function mountMonetise(app, { db, guard, admin, normalizePhone }) {
     }
   });
 
+  async function fetchProviderStatus(providerTxnId) {
+    if (!providerTxnId || !key()) return '';
+    const path = process.env.PESAJET_VERIFY_PAYMENT_PATH
+      ? String(process.env.PESAJET_VERIFY_PAYMENT_PATH).replace('{id}', encodeURIComponent(providerTxnId))
+      : `${String(process.env.PESAJET_VERIFY_PAYMENT_PATH_PREFIX || '/payments/')}${encodeURIComponent(providerTxnId)}`;
+    const r = await fetch(`${baseUrl()}${path}`, { headers: headers(false) });
+    const text = await r.text();
+    if (!r.ok) {
+      console.error('[monetise/verify] provider', r.status, text.slice(0, 200));
+      return '';
+    }
+    let data = {};
+    try { data = JSON.parse(text); } catch { return ''; }
+    const tx = data?.data && typeof data.data === 'object' && !Array.isArray(data.data) ? data.data : data;
+    return String(tx.status || data.status || tx.payment_status || data.payment_status || tx.state || data.state || '').toLowerCase();
+  }
+
+  /** Asks PesaJet for the real transaction state and settles the payment record. */
+  async function reconcilePayment(reference) {
+    const ref = payments().doc(reference);
+    const snap = await ref.get();
+    if (!snap.exists) return { status: 'missing', type: '' };
+    const cur = String(snap.get('status') || 'pending');
+    const type = String(snap.get('type') || '');
+    if (cur === 'paid' || cur === 'revoked' || cur === 'failed') return { status: cur, type };
+    const txnId = String(snap.get('providerTxnId') || '').trim();
+    const status = await fetchProviderStatus(txnId);
+    if (PAID_STATUSES.includes(status)) {
+      await markPaid(reference, { providerStatus: status });
+      return { status: 'paid', type };
+    }
+    if (FAILED_STATUSES.includes(status)) {
+      await ref.set({ status: 'failed', providerStatus: status }, { merge: true });
+      return { status: 'failed', type };
+    }
+    return { status: cur, type };
+  }
+
   app.post('/monetise/pay/verify', async (req, res) => {
     try {
       const reference = String(req.body?.reference || '').trim();
       if (!reference) return res.status(400).json({ error: 'INVALID' });
-      const rec = await payments().doc(reference).get();
-      if (!rec.exists) return res.status(404).json({ error: 'NOT_FOUND' });
-      const type = rec.get('type') || '';
-      const cur = rec.get('status');
-      if (cur === 'paid') return res.json({ paid: true, status: 'paid', type });
-      if (cur === 'revoked' || cur === 'failed') return res.json({ paid: false, status: cur, type });
-      if (!key()) return res.json({ paid: false, status: 'pending', type });
-      const path = process.env.PESAJET_VERIFY_PAYMENT_PATH
-        ? String(process.env.PESAJET_VERIFY_PAYMENT_PATH)
-        : `${String(process.env.PESAJET_VERIFY_PAYMENT_PATH_PREFIX || '/payments/')}${encodeURIComponent(reference)}`;
-      const r = await fetch(`${baseUrl()}${path}`, { headers: headers(false) });
-      const text = await r.text();
-      let data = {};
-      try { data = JSON.parse(text); } catch { data = { raw: text }; }
-      const status = String(data.status || data.payment_status || data.state || data?.data?.status || '').toLowerCase();
-      if (PAID_STATUSES.includes(status)) {
-        await markPaid(reference, { raw: text.slice(0, 2000) });
-        return res.json({ paid: true, status, type });
-      }
-      if (FAILED_STATUSES.includes(status)) {
-        await rec.ref.set({ status: 'failed' }, { merge: true }).catch(() => {});
-      }
-      res.json({ paid: false, status: status || 'pending', type });
+      const out = await reconcilePayment(reference);
+      if (out.status === 'missing') return res.status(404).json({ error: 'NOT_FOUND' });
+      res.json({ paid: out.status === 'paid', status: out.status, type: out.type });
     } catch (e) { console.error('[monetise/verify]', e.message); res.status(503).json({ error: 'FAILED' }); }
   });
 
   app.post('/monetise/pay/webhook', async (req, res) => {
     try {
-      const raw = JSON.stringify(req.body || {});
-      if (!signatureOk(req, raw)) return res.status(401).json({ error: 'INVALID_SIGNATURE' });
+      if (!signatureOk(req)) return res.status(401).json({ error: 'INVALID_SIGNATURE' });
       const b = req.body || {};
-      const reference = String(b.reference || b.external_reference || b.txn_id || b?.data?.reference || '').trim();
-      const status = String(b.status || b.payment_status || b.state || b?.data?.status || '').toLowerCase();
+      const tx = b.data && typeof b.data === 'object' ? b.data : b;
+      const reference = String(b.reference || tx.reference || b.external_reference || b.txn_id || '').trim();
+      const event = String(b.event || '').toLowerCase();
+      const status = String(b.status || tx.status || b.payment_status || b.state || '').toLowerCase();
+      const paid = event === 'payment.completed' || PAID_STATUSES.includes(status);
+      const failed = event === 'payment.failed' || event === 'payment.expired' || FAILED_STATUSES.includes(status);
       if (reference) {
-        if (PAID_STATUSES.includes(status)) await markPaid(reference, { raw: raw.slice(0, 2000) });
-        else if (FAILED_STATUSES.includes(status)) {
+        if (paid) await markPaid(reference, { raw: JSON.stringify(tx).slice(0, 2000) });
+        else if (failed) {
           const ref = payments().doc(reference);
           const snap = await ref.get();
           if (snap.exists && snap.get('status') === 'pending') await ref.set({ status: 'failed' }, { merge: true });
@@ -439,6 +471,25 @@ export function mountMonetise(app, { db, guard, admin, normalizePhone }) {
       res.json({ ok: true });
     } catch (e) { console.error('[monetise/webhook]', e.message); res.status(500).json({ error: 'FAILED' }); }
   });
+
+  // Safety net: every 2 minutes settle any pending payment whose app polling stopped.
+  let sweeping = false;
+  async function sweepPendingPayments() {
+    if (sweeping || !key()) return;
+    sweeping = true;
+    try {
+      const snap = await payments().where('status', '==', 'pending').limit(100).get().catch(() => null);
+      if (!snap) return;
+      for (const d of snap.docs) {
+        if (!String(d.get('providerTxnId') || '').trim()) continue;
+        const t = Date.parse(d.get('createdAt') || '') || 0;
+        if (t && Date.now() - t > 2 * DAY) continue;
+        await reconcilePayment(d.id).catch(() => {});
+      }
+    } catch (e) { console.error('[monetise/sweep]', e.message); }
+    finally { sweeping = false; }
+  }
+  setInterval(sweepPendingPayments, 120e3).unref?.();
 
   // ---------------------------------------------------------------- public: sticker favourites
   app.get('/monetise/favourites/:uid', async (req, res) => {
