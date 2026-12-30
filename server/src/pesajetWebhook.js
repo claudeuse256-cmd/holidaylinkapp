@@ -87,6 +87,9 @@ export function verifyPesajetWebhook(req, bodyOverride) {
       .replace(/"signature"\s*:\s*(?:"(?:[^"\\]|\\.)*"|null|true|false|-?\d+(?:\.\d+)?)\s*,\s*/g, ''));
   }
   push(JSON.stringify(clean));
+  push(JSON.stringify(clean, null, 2));
+  push(JSON.stringify({ ...clean, signature: '' }));
+  push(`${JSON.stringify(clean)}\n`);
   for (const variant of variants) {
     for (const payload of payloads) {
       const expectedHex = crypto.createHmac('sha256', variant.value).update(payload).digest('hex');

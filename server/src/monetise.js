@@ -456,12 +456,25 @@ export function mountMonetise(app, { db, guard, admin, normalizePhone }) {
     return null;
   }
 
+  let lastTestWebhook = null;
+
   app.post('/monetise/pay/webhook', async (req, res) => {
     try {
       const verified = verifyPesajetWebhook(req);
       if (!verified.ok) {
         const diag = webhookDiagnostics(req);
         console.error('[monetise/webhook] invalid signature', diag);
+        if (String(req.body?.event || '').toLowerCase() === 'webhook.test') {
+          lastTestWebhook = {
+            at: new Date().toISOString(),
+            raw: typeof req.rawBody === 'string' ? req.rawBody.slice(0, 4000) : '',
+            headers: {
+              'x-webhook-signature': req.headers['x-webhook-signature'] || '',
+              'x-webhook-id': req.headers['x-webhook-id'] || '',
+            },
+            diag,
+          };
+        }
         return res.status(401).json({
           error: 'INVALID_SIGNATURE',
           secretKind: diag.secretKind,
@@ -500,6 +513,10 @@ export function mountMonetise(app, { db, guard, admin, normalizePhone }) {
       }
       res.json({ ok: true });
     } catch (e) { console.error('[monetise/webhook]', e.message); res.status(500).json({ error: 'FAILED' }); }
+  });
+
+  app.get('/monetise/pay/webhook/last-test', (_req, res) => {
+    res.json(lastTestWebhook || { empty: true });
   });
 
   // Safety net: every 2 minutes settle any pending payment whose app polling stopped.
