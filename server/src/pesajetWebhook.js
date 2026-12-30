@@ -40,7 +40,9 @@ function secretVariants() {
     if (raw !== trimmed) add('trimmed', trimmed);
     const unquoted = trimmed.replace(/^['"]+|['"]+$/g, '').trim();
     if (unquoted && unquoted !== trimmed) add('unquoted', unquoted);
-    for (const base of [trimmed, unquoted].filter((v, i, a) => v && a.indexOf(v) === i)) {
+    const invisible = trimmed.replace(/[\s\u00a0\u200b-\u200f\u2028\u2029\ufeff]+/g, '');
+    if (invisible && invisible !== trimmed) add('stripped-invisible', invisible);
+    for (const base of [trimmed, unquoted, invisible].filter((v, i, a) => v && a.indexOf(v) === i)) {
       if (/^whsec_/i.test(base)) add('without-whsec-prefix', base.replace(/^whsec_/i, ''));
       else add('with-whsec-prefix', `whsec_${base}`);
     }
@@ -105,8 +107,7 @@ export function verifyPesajetWebhook(req, bodyOverride) {
 }
 
 /** Safe, secret-free details for diagnosing a rejected delivery. */
-export function webhookDiagnostics(req) {
-  const rawSecret = readSecret('PESAJET_WEBHOOK_SECRET');
+export function webhookDiagnostics(req) {  const rawSecret = readSecret('PESAJET_WEBHOOK_SECRET');
   const trimmed = rawSecret.trim();
   const b = req.body && typeof req.body === 'object' ? req.body : {};
   const candidates = signatureCandidates(req, b);
@@ -132,5 +133,77 @@ export function webhookDiagnostics(req) {
     secretQuoted: /^['"]|['"]$/.test(trimmed),
     secretHadWhitespace: rawSecret !== trimmed,
     variantsTried: secretVariants().map((v) => v.label),
+  };
+}
+
+function parseBody(raw) {
+  try {
+    const v = JSON.parse(raw);
+    return v && typeof v === 'object' && !Array.isArray(v) ? v : {};
+  } catch {
+    return {};
+  }
+}
+
+function payloadVariants(raw, clean) {
+  const out = [];
+  const add = (label, value) => {
+    if (typeof value === 'string' && value && !out.some((x) => x.value === value)) out.push({ label, value });
+  };
+  add('raw', raw);
+  add('raw-trimmed', raw.trim());
+  add('raw-without-signature', raw
+    .replace(/,\s*"signature"\s*:\s*(?:"(?:[^"\\]|\\.)*"|null|true|false|-?\d+(?:\.\d+)?)/g, '')
+    .replace(/"signature"\s*:\s*(?:"(?:[^"\\]|\\.)*"|null|true|false|-?\d+(?:\.\d+)?)\s*,\s*/g, ''));
+  add('clean-compact', JSON.stringify(clean));
+  add('clean-pretty', JSON.stringify(clean, null, 2));
+  add('clean-empty-signature', JSON.stringify({ ...clean, signature: '' }));
+  add('clean-newline', `${JSON.stringify(clean)}\n`);
+  return out;
+}
+
+/** Reports which payload/secret transform (if any) matches, using only the configured secret. */
+export function probeSignature(raw, signature, { bruteOrder = false } = {}) {
+  const cleanBody = parseBody(raw);
+  const { signature: _sig, ...clean } = cleanBody;
+  const variants = secretVariants();
+  const payloads = payloadVariants(raw, clean);
+  const matches = [];
+  for (const variant of variants) {
+    for (const payload of payloads) {
+      const hex = crypto.createHmac('sha256', variant.value).update(payload.value).digest('hex');
+      const b64 = crypto.createHmac('sha256', variant.value).update(payload.value).digest('base64');
+      if (candidateEquals(hex, b64, signature)) matches.push({ secret: variant.label, payload: payload.label });
+    }
+  }
+  let order = null;
+  if (bruteOrder && !matches.length) {
+    const keys = Object.keys(clean);
+    const secret = variants[0]?.value;
+    if (secret && keys.length && keys.length <= 10) {
+      let tried = 0;
+      const found = [];
+      const walk = (rest, prefix) => {
+        if (!rest.length || found.length) {
+          tried++;
+          const candidate = JSON.stringify(Object.fromEntries(prefix));
+          const hex = crypto.createHmac('sha256', secret).update(candidate).digest('hex');
+          if (hexEqual(hex, signature)) found.push(prefix.map(([k]) => k).join(','));
+          return;
+        }
+        for (let i = 0; i < rest.length; i++) {
+          if (found.length) break;
+          walk(rest.slice(0, i).concat(rest.slice(i + 1)), prefix.concat([rest[i]]));
+        }
+      };
+      walk(keys.map((k) => [k, clean[k]]), []);
+      order = { secret: variants[0].label, keys: keys.length, tried, matched: found };
+    }
+  }
+  return {
+    payloadVariants: payloads.map((p) => p.label),
+    secretsTried: variants.map((v) => v.label),
+    matches,
+    order,
   };
 }

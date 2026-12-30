@@ -20,7 +20,6 @@
 
 import crypto from 'node:crypto';
 import { BUNDLED_PACKS } from './stickerManifest.js';
-import { verifyPesajetWebhook, webhookDiagnostics } from './pesajetWebhook.js';
 
 const PAID_STATUSES = ['success', 'successful', 'paid', 'completed', 'complete'];
 const FAILED_STATUSES = ['failed', 'cancelled', 'canceled', 'expired', 'declined'];
@@ -456,68 +455,27 @@ export function mountMonetise(app, { db, guard, admin, normalizePhone }) {
     return null;
   }
 
-  let lastTestWebhook = null;
+  async function handlePesajetWebhook(b) {
+    const tx = b.data && typeof b.data === 'object' ? b.data : b;
+    const event = String(b.event || b.type || '').toLowerCase();
+    const status = String(b.status || tx.status || b.payment_status || tx.payment_status || b.state || tx.state || '').toLowerCase();
+    const paid = event === 'payment.completed' || event === 'payment.success' || PAID_STATUSES.includes(status);
+    const failed = event === 'payment.failed' || event === 'payment.expired' || FAILED_STATUSES.includes(status);
+    const refs = [
+      b.reference, tx.reference, b.external_reference, tx.external_reference,
+      b.txn_id, tx.txn_id, b.transactionId, tx.transactionId, b.transaction_id, tx.transaction_id,
+      tx.id, b.id,
+    ];
+    const found = await findPaymentDoc(refs);
+    if (!found) return false;
+    if (paid) await markPaid(found.id, { raw: JSON.stringify(tx).slice(0, 2000) });
+    else if (failed && found.snap.get('status') === 'pending') {
+      await found.snap.ref.set({ status: 'failed' }, { merge: true });
+    }
+    return true;
+  }
 
-  app.post('/monetise/pay/webhook', async (req, res) => {
-    try {
-      const verified = verifyPesajetWebhook(req);
-      if (!verified.ok) {
-        const diag = webhookDiagnostics(req);
-        console.error('[monetise/webhook] invalid signature', diag);
-        if (String(req.body?.event || '').toLowerCase() === 'webhook.test') {
-          lastTestWebhook = {
-            at: new Date().toISOString(),
-            raw: typeof req.rawBody === 'string' ? req.rawBody.slice(0, 4000) : '',
-            headers: {
-              'x-webhook-signature': req.headers['x-webhook-signature'] || '',
-              'x-webhook-id': req.headers['x-webhook-id'] || '',
-            },
-            diag,
-          };
-        }
-        return res.status(401).json({
-          error: 'INVALID_SIGNATURE',
-          secretKind: diag.secretKind,
-          secretLen: diag.secretLen,
-          secretQuoted: diag.secretQuoted,
-          secretWhitespace: diag.secretHadWhitespace,
-          rawLen: diag.rawLen,
-          rawHasSig: diag.rawHasSignatureField,
-          bodySig: diag.bodyHasSignature,
-          sigFormat: diag.sigFormat,
-          sigLen: diag.sigLengths.join(','),
-          variants: diag.variantsTried,
-          diag,
-        });
-      }
-      if (verified.matched && verified.matched !== 'as-set') {
-        console.warn('[monetise/webhook] signature matched via fallback', verified.matched);
-      }
-      const b = req.body || {};
-      const tx = b.data && typeof b.data === 'object' ? b.data : b;
-      const event = String(b.event || b.type || '').toLowerCase();
-      const status = String(b.status || tx.status || b.payment_status || tx.payment_status || b.state || tx.state || '').toLowerCase();
-      const paid = event === 'payment.completed' || event === 'payment.success' || PAID_STATUSES.includes(status);
-      const failed = event === 'payment.failed' || event === 'payment.expired' || FAILED_STATUSES.includes(status);
-      const refs = [
-        b.reference, tx.reference, b.external_reference, tx.external_reference,
-        b.txn_id, tx.txn_id, b.transactionId, tx.transactionId, b.transaction_id, tx.transaction_id,
-        tx.id, b.id,
-      ];
-      const found = await findPaymentDoc(refs);
-      if (found) {
-        if (paid) await markPaid(found.id, { raw: JSON.stringify(tx).slice(0, 2000) });
-        else if (failed && found.snap.get('status') === 'pending') {
-          await found.snap.ref.set({ status: 'failed' }, { merge: true });
-        }
-      }
-      res.json({ ok: true });
-    } catch (e) { console.error('[monetise/webhook]', e.message); res.status(500).json({ error: 'FAILED' }); }
-  });
-
-  app.get('/monetise/pay/webhook/last-test', (_req, res) => {
-    res.json(lastTestWebhook || { empty: true });
-  });
+  (app.locals.pesajetWebhookHandlers ||= []).push({ name: 'monetise', handle: handlePesajetWebhook });
 
   // Safety net: every 2 minutes settle any pending payment whose app polling stopped.
   let sweeping = false;

@@ -7,7 +7,6 @@
 // No secrets are hardcoded. Set the PESAJET_* variables in Render (see render.yaml).
 
 import crypto from 'node:crypto';
-import { verifyPesajetWebhook, webhookDiagnostics } from './pesajetWebhook.js';
 
 const DEFAULT_BASE = 'https://payments.pesajet.com/api/v1';
 const DEFAULT_CHECKOUT = 'https://pay.pesajet.com';
@@ -200,36 +199,20 @@ export function mountPapers(app, { db, guard }) {
     return true;
   }
 
-  app.post('/papers/payment/webhook', async (req, res) => {
-    try {
-      const verified = verifyPesajetWebhook(req);
-      if (!verified.ok) {
-        const diag = webhookDiagnostics(req);
-        console.error('[papers/webhook] invalid signature', diag);
-        return res.status(401).json({
-          error: 'INVALID_SIGNATURE',
-          secretKind: diag.secretKind,
-          secretLen: diag.secretLen,
-          secretQuoted: diag.secretQuoted,
-          secretWhitespace: diag.secretHadWhitespace,
-          rawLen: diag.rawLen,
-          rawHasSig: diag.rawHasSignatureField,
-          bodySig: diag.bodyHasSignature,
-          sigFormat: diag.sigFormat,
-          sigLen: diag.sigLengths.join(','),
-          variants: diag.variantsTried,
-          diag,
-        });
-      }
-      const raw = JSON.stringify(req.body || {});
-      const b = req.body || {};
-      const status = String(b.status || b.payment_status || b.state || '').toLowerCase();
-      const paid = ['success', 'successful', 'paid', 'completed', 'complete'].includes(status);
-      if (paid) await grant({ ...b, raw });
-      else await purchases().doc(String(b.reference || b.external_reference || b.txn_id || '')).set({ status }, { merge: true }).catch(() => {});
-      res.json({ ok: true });
-    } catch (e) { console.error('[papers/webhook]', e.message); res.status(500).json({ error: 'FAILED' }); }
-  });
+  async function handlePesajetWebhook(b) {
+    const reference = String(b.reference || b.external_reference || b.txn_id || '').trim();
+    if (!reference) return false;
+    const rec = await purchases().doc(reference).get();
+    if (!rec.exists) return false;
+    const raw = JSON.stringify(b || {});
+    const status = String(b.status || b.payment_status || b.state || '').toLowerCase();
+    const paid = ['success', 'successful', 'paid', 'completed', 'complete'].includes(status);
+    if (paid) return grant({ ...b, raw });
+    if (status) await rec.ref.set({ status }, { merge: true }).catch(() => {});
+    return true;
+  }
+
+  (app.locals.pesajetWebhookHandlers ||= []).push({ name: 'papers', handle: handlePesajetWebhook });
 
   app.post('/papers/payment/verify', async (req, res) => {
     try {

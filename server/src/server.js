@@ -18,6 +18,7 @@ import { mountPreview } from './preview.js';
 import { mountDiscover } from './discover.js';
 import { mountPapers } from './papers.js';
 import { mountMonetise } from './monetise.js';
+import { mountPesajetWebhook } from './pesajetWebhookRoute.js';
 
 /**
  * HolidayLink OTP service (v3).
@@ -1282,6 +1283,7 @@ mountAdminApi(app);
 mountReleases(app, { db, guard: adminApi.guard });
 mountPapers(app, { db, guard: adminApi.guard });
 mountMonetise(app, { db, guard: adminApi.guard, admin, normalizePhone });
+mountPesajetWebhook(app);
 mountLinks(app, { admin, db, verifyBearer });
 mountPreview(app, { verifyBearer });
 mountDiscover(app, { admin, db, verifyBearer });
