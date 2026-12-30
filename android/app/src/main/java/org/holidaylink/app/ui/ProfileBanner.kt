@@ -71,6 +71,7 @@ import org.holidaylink.app.net.Cloudinary
 import org.holidaylink.app.net.FirebaseBackend
 import org.holidaylink.app.net.MonetiseStore
 import org.holidaylink.app.net.Imgbb
+import org.holidaylink.app.net.userMessage
 import java.io.File
 import java.util.concurrent.ConcurrentHashMap
 
@@ -367,7 +368,7 @@ fun ProfileBannerHeader(onOpenPremium: () -> Unit = {}, avatar: @Composable () -
                         BannerCache.remember(uid, link)
                         url = link
                     }.onFailure { error ->
-                        message = error.message?.takeIf { it.length < 90 } ?: "We couldn't save the banner. Check your internet and try again."
+                        message = error.userMessage("We couldn't save the banner. Check your internet and try again.")
                     }
                     busy = false
                 }

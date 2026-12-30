@@ -91,6 +91,7 @@ import org.holidaylink.app.net.safeTimestampSeconds
 import org.holidaylink.app.net.awaitOrNull
 import org.holidaylink.app.net.FirebaseBackend
 import org.holidaylink.app.net.Imgbb
+import org.holidaylink.app.net.userMessage
 import okhttp3.OkHttpClient
 import okhttp3.Request
 import org.holidaylink.app.config.AppConfig
@@ -535,7 +536,7 @@ fun QuizzesScreen(api: Api, onBack: () -> Unit) {
                                     snackbar.showSnackbar("Payment sent. Play opens once approved.")
                                     playing = null
                                 }.onFailure {
-                                    snackbar.showSnackbar((it as? ApiException)?.message ?: "Couldn't send payment.")
+                                    snackbar.showSnackbar(it.userMessage("Couldn't send payment."))
                                 }
                                 entryBusy = false
                             }
@@ -773,7 +774,7 @@ fun PapersScreen(api: Api, onBack: () -> Unit) {
                 access = it
                 accessError = ""
             }.onFailure {
-                accessError = it.message ?: "Couldn't check access. Check your internet."
+                accessError = it.userMessage("Couldn't check access. Check your internet.")
             }
         }
     }
@@ -822,7 +823,7 @@ fun PapersScreen(api: Api, onBack: () -> Unit) {
                 paymentMessage = "Check your phone and approve the payment prompt. Stay in the app — this page unlocks itself once the payment goes through."
                 verifyDialogOpen = started.reference.isNotBlank()
             }.onFailure {
-                paymentMessage = it.message ?: "Couldn't start payment. Check your internet."
+                paymentMessage = it.userMessage("Couldn't start payment. Check your internet.")
             }
         }
     }
@@ -851,7 +852,7 @@ fun PapersScreen(api: Api, onBack: () -> Unit) {
                     refreshAccess(showLoading = false)
                 }
             }.onFailure {
-                paymentMessage = it.message ?: "Couldn't verify payment. Check your internet."
+                paymentMessage = it.userMessage("Couldn't verify payment. Check your internet.")
             }
         }
     }
@@ -1355,7 +1356,7 @@ fun EventsScreen(api: Api, onBack: () -> Unit) {
             reload++
             snackbar.showSnackbar("Booked! Ticket $ticketId is pending approval.")
         } catch (ex: Exception) {
-            snackbar.showSnackbar((ex as? ApiException)?.message ?: "Couldn't book that event.")
+            snackbar.showSnackbar(ex.userMessage("Couldn't book that event."))
         } finally {
             booking = false
         }
@@ -1681,7 +1682,7 @@ fun WalletScreen(api: Api, onBack: () -> Unit) {
                             snackbar.showSnackbar("Withdrawal requested. Admin approves it.")
                             load()
                         }.onFailure {
-                            snackbar.showSnackbar((it as? ApiException)?.message ?: "Couldn't send that request.")
+                            snackbar.showSnackbar(it.userMessage("Couldn't send that request."))
                         }
                     }
                 },

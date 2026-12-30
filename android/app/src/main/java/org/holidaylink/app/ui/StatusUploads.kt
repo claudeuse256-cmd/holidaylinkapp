@@ -39,6 +39,7 @@ import kotlinx.coroutines.launch
 import kotlinx.coroutines.withContext
 import org.holidaylink.app.media.MediaEditor
 import org.holidaylink.app.net.ApiException
+import org.holidaylink.app.net.userMessage
 import java.io.File
 import java.util.UUID
 
@@ -112,8 +113,7 @@ object StatusUploads {
             } catch (e: Throwable) {
                 change(id) {
                     it.copy(
-                        error = (e as? ApiException)?.message
-                            ?: "Couldn't post the status. Check your connection and try again."
+                        error = e.userMessage("Couldn't post the status. Check your connection and try again.")
                     )
                 }
             }

@@ -174,6 +174,7 @@ import org.holidaylink.app.net.FirestoreBots
 import org.holidaylink.app.net.FirestoreChat
 import org.holidaylink.app.net.Imgbb
 import org.holidaylink.app.net.MediaCache
+import org.holidaylink.app.net.MonetiseStore
 import org.holidaylink.app.net.Message
 import org.holidaylink.app.net.Notifier
 import org.holidaylink.app.net.StudyBuddy
@@ -186,6 +187,7 @@ import org.holidaylink.app.ui.StickerItem
 import org.holidaylink.app.net.ChatSounds
 import androidx.compose.ui.graphics.graphicsLayer
 import org.holidaylink.app.net.FirestoreGroups
+import org.holidaylink.app.net.userMessage
 import androidx.compose.runtime.mutableStateMapOf
 import androidx.compose.material.icons.filled.Schedule
 import org.holidaylink.app.ui.stickerAssetPath
@@ -273,6 +275,10 @@ fun ChatScreen(
     var sheetFor by remember { mutableStateOf<FirestoreChat.ChatMessage?>(null) }
     var showAttach by remember { mutableStateOf(false) }
     var showStickers by remember { mutableStateOf(false) }
+    val favouriteStickers by MonetiseStore.favourites.collectAsState()
+    LaunchedEffect(uid) {
+        if (uid.isNotBlank()) MonetiseStore.refreshFavourites(context, uid)
+    }
     var viewOnceSend by remember { mutableStateOf(false) }
     var selfDestructSecs by remember { mutableLongStateOf(0L) }
     var viewOnceTarget by remember { mutableStateOf<FirestoreChat.ChatMessage?>(null) }
@@ -942,7 +948,7 @@ fun ChatScreen(
                 )
                 replyingTo = null
             } catch (e: Exception) {
-                snackbar.showSnackbar((e as? ApiException)?.message ?: "Voice message not sent.")
+                snackbar.showSnackbar(e.userMessage("Voice message not sent. Check your connection and try again."))
             } finally {
                 uploading = false
                 runCatching { clip.file.delete() }
@@ -1541,6 +1547,21 @@ fun ChatScreen(
                     forwardMsg = sheetMsg
                     sheetFor = null
                 })
+                val stickerRef = sheetMsg.imageUrl.orEmpty()
+                val stickerMessage = sheetMsg.type == "sticker" && stickerRef.isNotBlank()
+                if (stickerMessage) {
+                    val inFavourites = favouriteStickers.contains(stickerRef)
+                    SheetAction(
+                        if (inFavourites) "Remove from Favourites" else "Add to Favourites",
+                        if (inFavourites) Icons.Default.Star else Icons.Default.StarBorder
+                    ) {
+                        sheetFor = null
+                        scope.launch {
+                            val added = MonetiseStore.toggleFavourite(context, uid, stickerRef)
+                            snackbar.showSnackbar(if (added) "Added to Favourites" else "Removed from Favourites")
+                        }
+                    }
+                }
                 val starredMsg = AppSettings.isMessageStarred(chat.id, sheetMsg.id)
                 SheetAction(if (starredMsg) "Unstar message" else "Star message", if (starredMsg) Icons.Default.Star else Icons.Default.StarBorder) {
                     AppSettings.setMessageStarred(chat.id, sheetMsg.id, !starredMsg)
@@ -1696,7 +1717,7 @@ fun ChatScreen(
                         val url = CustomStickers.urlFor(file)
                         FirestoreChat.send(chat.id, "", kind = "sticker", imageUrl = url, onConfirmed = { ChatSounds.playSend(appContext) })
                     }.onFailure {
-                        snackbar.showSnackbar((it as? ApiException)?.message ?: "Sticker not sent. Check your connection and try again.")
+                        snackbar.showSnackbar(it.userMessage("Sticker not sent. Check your connection and try again."))
                     }
                 }
             },
@@ -2051,7 +2072,15 @@ private fun FsMessageBubble(
                         .background(bubbleColor)
                         .padding(horizontal = 12.dp, vertical = 8.dp)
                 )
-                .combinedClickable(onClick = {}, onLongClick = { haptics.longPress(); onLongPress() })
+                .combinedClickable(
+                    onClick = {
+                        if (isStickerMessage) {
+                            haptics.select()
+                            onLongPress()
+                        }
+                    },
+                    onLongClick = { haptics.longPress(); onLongPress() }
+                )
         ) {
             Column {
                 if (senderName != null) {
@@ -2167,7 +2196,7 @@ private fun FsMessageBubble(
                         } else if (isAudioFileName(message.fileName)) {
                             // Songs/recordings picked from storage play right here in the chat
                             // instead of being handed to a browser.
-                            VoicePlayer(url, message.fileName ?: "Audio")
+                            VoicePlayer(url, message.fileName ?: "Audio", hearKey = message.id)
                         } else {
                             FsFileRow(
                                 name = message.fileName ?: "File",
@@ -2614,7 +2643,7 @@ private fun VideoPlayerDialog(file: java.io.File, onDismiss: () -> Unit) {
 }
 
 @Composable
-private fun BlobVoicePlayer(messageId: String, blob: String, name: String, waveform: String? = null) {
+private fun BlobVoicePlayer(messageId: String, blob: String, name: String, waveform: String? = null, hearKey: String? = null) {
     val context = LocalContext.current
     val filePath by produceState<String?>(initialValue = null, messageId, blob) {
         value = withContext(Dispatchers.IO) {
@@ -2633,18 +2662,20 @@ private fun BlobVoicePlayer(messageId: String, blob: String, name: String, wavef
         Text("Voice note couldn't be loaded.", style = MaterialTheme.typography.bodySmall)
         return
     }
-    VoicePlayer(filePath = filePath, name = name, waveform = waveform)
+    VoicePlayer(filePath = filePath, name = name, waveform = waveform, hearKey = hearKey ?: messageId)
 }
 
 @Composable
-private fun VoicePlayer(url: String, name: String, waveform: String? = null) {
-    VoicePlayer(filePath = null, streamUrl = url, name = name, waveform = waveform)
+private fun VoicePlayer(url: String, name: String, waveform: String? = null, hearKey: String? = null) {
+    VoicePlayer(filePath = null, streamUrl = url, name = name, waveform = waveform, hearKey = hearKey)
 }
 
 @Composable
-private fun VoicePlayer(filePath: String? = null, streamUrl: String? = null, name: String, waveform: String? = null) {
+private fun VoicePlayer(filePath: String? = null, streamUrl: String? = null, name: String, waveform: String? = null, hearKey: String? = null) {
     val ctx = androidx.compose.ui.platform.LocalContext.current
     val key = filePath ?: streamUrl.orEmpty()
+    val heardKey = hearKey ?: key
+    var heard by remember(heardKey) { mutableStateOf(heardKey.isNotBlank() && voiceHeard(ctx, heardKey)) }
     var playing by remember(key) { mutableStateOf(false) }
     var progress by remember(key) { mutableFloatStateOf(0f) }
     var duration by remember(key) { mutableIntStateOf(0) }
@@ -2688,6 +2719,10 @@ private fun VoicePlayer(filePath: String? = null, streamUrl: String? = null, nam
     }
 
     fun play() {
+        if (!heard && heardKey.isNotBlank()) {
+            heard = true
+            markVoiceHeard(ctx, heardKey)
+        }
         failed = false
         requestFocus()
         wantPlay.set(true)
@@ -2791,8 +2826,20 @@ private fun VoicePlayer(filePath: String? = null, streamUrl: String? = null, nam
         if (parsed.isNotEmpty()) parsed else List(32) { 10 }
     }
     Row(Modifier.fillMaxWidth().clip(RoundedCornerShape(12.dp)).padding(horizontal = 10.dp, vertical = 8.dp), verticalAlignment = Alignment.CenterVertically) {
-        IconButton(onClick = { if (playing) stop() else play() }) {
-            Icon(if (playing) Icons.Default.Pause else Icons.Default.PlayArrow, if (playing) "Pause" else "Play", tint = MaterialTheme.colorScheme.primary)
+        val hasHeard = heard || playing
+        IconButton(
+            onClick = { if (playing) stop() else play() },
+            modifier = Modifier
+                .size(38.dp)
+                .clip(CircleShape)
+                .background(if (hasHeard) MaterialTheme.colorScheme.primary else Color(0xFF111827).copy(alpha = 0.62f))
+        ) {
+            Icon(
+                if (playing) Icons.Default.Pause else Icons.Default.PlayArrow,
+                if (playing) "Pause" else "Play",
+                tint = if (hasHeard) MaterialTheme.colorScheme.onPrimary else Color.White,
+                modifier = Modifier.size(22.dp)
+            )
         }
         Column(Modifier.weight(1f)) {
             Text(name, style = MaterialTheme.typography.bodySmall, maxLines = 1, overflow = TextOverflow.Ellipsis)
@@ -3705,4 +3752,14 @@ private fun UnreadDivider() {
                 .padding(horizontal = 10.dp, vertical = 4.dp)
         )
     }
+}
+
+private const val VOICE_HEARD_PREFS = "voice_heard"
+
+private fun voiceHeard(context: Context, key: String): Boolean =
+    key.isNotBlank() && context.getSharedPreferences(VOICE_HEARD_PREFS, Context.MODE_PRIVATE).getBoolean(key, false)
+
+private fun markVoiceHeard(context: Context, key: String) {
+    if (key.isBlank()) return
+    context.getSharedPreferences(VOICE_HEARD_PREFS, Context.MODE_PRIVATE).edit().putBoolean(key, true).apply()
 }

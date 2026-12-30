@@ -45,6 +45,7 @@ import org.holidaylink.app.net.awaitOrNull
 import org.holidaylink.app.net.safeTimestamp
 import org.holidaylink.app.net.FirebaseBackend
 import org.holidaylink.app.net.Imgbb
+import org.holidaylink.app.net.userMessage
 import androidx.compose.foundation.shape.CircleShape
 import androidx.compose.foundation.shape.RoundedCornerShape
 import androidx.compose.material.icons.Icons
@@ -304,7 +305,7 @@ fun StoreScreen(api: Api?, onBack: () -> Unit) {
             qty = "1"; shotUri = null
             snackbar.showSnackbar("Order $reference placed.")
         } catch (e: Exception) {
-            snackbar.showSnackbar((e as? ApiException)?.message ?: "Couldn't place that order.")
+            snackbar.showSnackbar(e.userMessage("Couldn't place that order."))
         } finally {
             placing = false
         }

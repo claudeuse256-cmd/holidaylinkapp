@@ -8,6 +8,7 @@ import okhttp3.OkHttpClient
 import okhttp3.Request
 import okhttp3.RequestBody.Companion.toRequestBody
 import org.holidaylink.app.config.AppConfig
+import org.holidaylink.app.net.sanitizeUserError
 import org.json.JSONObject
 import java.util.concurrent.TimeUnit
 
@@ -132,6 +133,6 @@ object PapersAccessApi {
         val o = runCatching { JSONObject(body) }.getOrNull()
         val msg = o?.optString("message", "")?.takeIf { it.isNotBlank() }
             ?: o?.optString("error", "")?.takeIf { it.isNotBlank() }
-        return msg ?: fallback
+        return sanitizeUserError(msg, fallback)
     }
 }

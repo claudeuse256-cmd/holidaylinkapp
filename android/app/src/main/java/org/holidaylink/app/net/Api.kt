@@ -571,7 +571,7 @@ class Api(context: Context) {
                 detail = body.optString("message", body.optString("service", "HolidayLink server"))
             )
         } catch (e: ApiException) {
-            HealthInfo(false, "unavailable", e.message ?: "Server unreachable")
+            HealthInfo(false, "unavailable", sanitizeUserError(e.message, "Server unreachable"))
         } catch (e: IOException) {
             Log.w(TAG, "health check failed: ${e.message}")
             HealthInfo(false, "unavailable", "Can't reach HolidayLink. Check your internet and try again.")
@@ -1134,6 +1134,7 @@ class Api(context: Context) {
     private fun httpError(code: Int, body: String): ApiException {
         val errorCode = runCatching { JSONObject(body).optString("error") }.getOrNull().orEmpty()
         val serverMessage = runCatching { JSONObject(body).optString("message") }.getOrNull().orEmpty()
+        val safeServerMessage = runCatching { sanitizeUserError(serverMessage, "") }.getOrNull().orEmpty()
         val retryAfter = runCatching { JSONObject(body).optInt("retryAfterSeconds") }.getOrNull() ?: 0
         Log.w(TAG, "HTTP $code $errorCode: ${body.take(300)}")
 
@@ -1143,7 +1144,7 @@ class Api(context: Context) {
                 "That code is incorrect or has expired. Check the SMS and try again."
             "OTP_SESSION_EXPIRED" -> "That code has expired. Request a new code."
             "TOO_MANY_ATTEMPTS" -> "Too many incorrect attempts. Request a new code and wait for the SMS."
-            "OTP_COOLDOWN" -> serverMessage.ifBlank { "Please wait a moment before requesting another code." }
+            "OTP_COOLDOWN" -> safeServerMessage.ifBlank { "Please wait a moment before requesting another code." }
             "OTP_SEND_FAILED" -> "We couldn't send the code. Please try again."
             "2FA_NOT_ENABLED" -> "2FA password login is not enabled for this number. Use SMS verification."
             "INVALID_2FA_PASSWORD" -> "That 2FA password is incorrect."
@@ -1164,11 +1165,11 @@ class Api(context: Context) {
                 "HolidayLink AI couldn't answer just now. Please try again."
             "AI_TIMEOUT" -> "HolidayLink AI took too long to answer. Please try again."
             "UNAUTHORIZED" -> "Your session has expired. Please sign in again."
-            "ACCOUNT_BANNED" -> serverMessage.ifBlank { "This account was banned." }
+            "ACCOUNT_BANNED" -> safeServerMessage.ifBlank { "This account was banned." }
             "DATABASE_UNAVAILABLE", "SERVICE_UNAVAILABLE" ->
                 "HolidayLink is temporarily unavailable. Please try again shortly."
             "TIMEOUT" -> "The server took too long to respond. Please try again."
-            else -> serverMessage.ifBlank { "Something went wrong. Please try again." }
+            else -> safeServerMessage.ifBlank { "Something went wrong. Please try again." }
         }
         return ApiException(friendly, errorCode.ifBlank { null }, code, retryAfter)
     }

@@ -61,6 +61,7 @@ import org.holidaylink.app.net.Api
 import org.holidaylink.app.net.ApiException
 import org.holidaylink.app.net.FirestoreBots
 import org.holidaylink.app.net.FirestoreBots.StudyBot
+import org.holidaylink.app.net.userMessage
 
 /**
  * HolidayLink AI profile: tappable identity like a user profile.
@@ -89,7 +90,7 @@ fun AiProfileScreen(
         try {
             bots = FirestoreBots.list()
         } catch (e: Exception) {
-            snackbar.showSnackbar((e as? ApiException)?.message ?: "Couldn't load bots.")
+            snackbar.showSnackbar(e.userMessage("Couldn't load bots. Check your internet and try again."))
         } finally {
             loading = false
         }
@@ -170,7 +171,7 @@ fun AiProfileScreen(
                                     botName = ""; botUsername = ""; botInstructions = ""; creating = false
                                     snackbar.showSnackbar("Bot @${it.username} created. Mention it in any chat.")
                                 }
-                                .onFailure { snackbar.showSnackbar((it as? ApiException)?.message ?: "Couldn't create that bot.") }
+                                .onFailure { snackbar.showSnackbar(it.userMessage("Couldn't create that bot.")) }
                         }
                     },
                     enabled = botName.isNotBlank() && botUsername.length >= 3,

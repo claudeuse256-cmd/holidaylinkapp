@@ -364,7 +364,6 @@ export function mountMonetise(app, { db, guard, admin, normalizePhone }) {
 
       const reference = `HL-${Date.now()}-${crypto.randomUUID().slice(0, 8)}`;
       const payload = {
-        type: 'COLLECTION',
         amount, currency: 'UGX', reference, phoneNumber: phone, description: label,
         metadata: { uid, type, planId: planId || null, toUid: toUid || null, app: 'holidaylink' },
       };
@@ -377,13 +376,14 @@ export function mountMonetise(app, { db, guard, admin, normalizePhone }) {
       try { data = JSON.parse(text); } catch { data = { raw: text }; }
       if (!r.ok) {
         console.error('[monetise/pay/start] provider failed', r.status, text.slice(0, 300));
-        const providerMsg = Array.isArray(data?.message) ? data.message.join('. ') : String(data?.message || '');
-        return res.status(502).json({ error: 'PAYMENT_PROVIDER_ERROR', message: providerMsg || 'Could not start payment. Try again.' });
+        return res.status(502).json({ error: 'PAYMENT_PROVIDER_ERROR', message: 'Could not start the payment. Please try again.' });
       }
       const tx = data?.data && typeof data.data === 'object' && !Array.isArray(data.data) ? data.data : data;
-      const providerTxnId = String(tx?.transactionId || tx?.transaction_id || data?.transactionId || '').trim();
+      const txId = tx?.transactionId || tx?.transaction_id || data?.transactionId || data?.transaction_id || '';
+      const fallbackTxnId = (tx?.id && String(tx.id) !== reference ? tx.id : '') || (data?.id && String(data.id) !== reference ? data.id : '');
+      const providerTxnId = String(txId || fallbackTxnId || '').trim();
       const providerRef = String(tx?.reference || data?.reference || '').trim();
-      const finalRef = extractReference(data) || reference;
+      const finalRef = reference;
       const u = (await users().doc(uid).get()).data() || {};
       await payments().doc(finalRef).set({
         uid, name: String(u.name || ''), username: String(u.username || ''),
@@ -450,22 +450,41 @@ export function mountMonetise(app, { db, guard, admin, normalizePhone }) {
     } catch (e) { console.error('[monetise/verify]', e.message); res.status(503).json({ error: 'FAILED' }); }
   });
 
+  /** Finds a payment record from any reference a provider callback may send (ours, theirs or the transaction id). */
+  async function findPaymentDoc(refs) {
+    const uniq = [...new Set(refs.map((x) => String(x || '').trim()).filter(Boolean))].slice(0, 10);
+    for (const r of uniq) {
+      const snap = await payments().doc(r).get().catch(() => null);
+      if (snap && snap.exists) return { id: snap.id, snap };
+    }
+    for (const field of ['providerTxnId', 'providerReference']) {
+      for (const r of uniq) {
+        const q = await payments().where(field, '==', r).limit(1).get().catch(() => null);
+        if (q && !q.empty) return { id: q.docs[0].id, snap: q.docs[0] };
+      }
+    }
+    return null;
+  }
+
   app.post('/monetise/pay/webhook', async (req, res) => {
     try {
       if (!signatureOk(req)) return res.status(401).json({ error: 'INVALID_SIGNATURE' });
       const b = req.body || {};
       const tx = b.data && typeof b.data === 'object' ? b.data : b;
-      const reference = String(b.reference || tx.reference || b.external_reference || b.txn_id || '').trim();
-      const event = String(b.event || '').toLowerCase();
-      const status = String(b.status || tx.status || b.payment_status || b.state || '').toLowerCase();
-      const paid = event === 'payment.completed' || PAID_STATUSES.includes(status);
+      const event = String(b.event || b.type || '').toLowerCase();
+      const status = String(b.status || tx.status || b.payment_status || tx.payment_status || b.state || tx.state || '').toLowerCase();
+      const paid = event === 'payment.completed' || event === 'payment.success' || PAID_STATUSES.includes(status);
       const failed = event === 'payment.failed' || event === 'payment.expired' || FAILED_STATUSES.includes(status);
-      if (reference) {
-        if (paid) await markPaid(reference, { raw: JSON.stringify(tx).slice(0, 2000) });
-        else if (failed) {
-          const ref = payments().doc(reference);
-          const snap = await ref.get();
-          if (snap.exists && snap.get('status') === 'pending') await ref.set({ status: 'failed' }, { merge: true });
+      const refs = [
+        b.reference, tx.reference, b.external_reference, tx.external_reference,
+        b.txn_id, tx.txn_id, b.transactionId, tx.transactionId, b.transaction_id, tx.transaction_id,
+        tx.id, b.id,
+      ];
+      const found = await findPaymentDoc(refs);
+      if (found) {
+        if (paid) await markPaid(found.id, { raw: JSON.stringify(tx).slice(0, 2000) });
+        else if (failed && found.snap.get('status') === 'pending') {
+          await found.snap.ref.set({ status: 'failed' }, { merge: true });
         }
       }
       res.json({ ok: true });

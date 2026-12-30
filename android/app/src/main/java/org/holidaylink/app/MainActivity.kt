@@ -149,6 +149,7 @@ import org.holidaylink.app.net.Me
 import org.holidaylink.app.net.MonetiseStore
 import org.holidaylink.app.net.Notifier
 import org.holidaylink.app.net.User
+import org.holidaylink.app.net.userMessage
 import org.holidaylink.app.net.StatusUpdate
 import org.holidaylink.app.push.PushTokens
 import org.holidaylink.app.phone.Countries
@@ -646,7 +647,7 @@ private fun SignedInApp(
                     dialing = null
                     Toast.makeText(
                         context,
-                        (e as? ApiException)?.message ?: e.message ?: "Couldn't start the call.",
+                        e.userMessage("Couldn't start the call. Check your internet and try again."),
                         Toast.LENGTH_LONG
                     ).show()
                 }
@@ -2208,7 +2209,7 @@ private fun BannedScreen(message: String, onSwitchNumber: () -> Unit) {
 // ---------------------------------------------------------------- auth
 
 private fun friendlyMessage(e: Throwable, fallback: String): String =
-    (e as? ApiException)?.message?.takeIf { it.isNotBlank() } ?: fallback
+    e.userMessage(fallback)
 
 private fun finishFirebaseLogin(prefs: SharedPreferences, uid: String, phone: String, countryIso: String) {
     // Firebase Auth holds the session; prefs keep the uid/phone the rest of the app reads.

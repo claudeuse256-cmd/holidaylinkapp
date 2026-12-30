@@ -14,6 +14,9 @@ import org.holidaylink.app.ui.PremiumLooks
 import org.holidaylink.app.ui.normalizeStickerRef
 import org.json.JSONArray
 import org.json.JSONObject
+import java.io.IOException
+import java.net.SocketTimeoutException
+import java.net.UnknownHostException
 import java.text.NumberFormat
 import java.util.Locale
 import java.util.concurrent.TimeUnit
@@ -134,7 +137,12 @@ object MonetiseApi {
         val o = runCatching { JSONObject(body) }.getOrNull()
         val msg = o?.optString("message", "")?.takeIf { it.isNotBlank() }
             ?: o?.optString("error", "")?.takeIf { it.isNotBlank() }
-        return msg ?: fallback
+        return sanitizeUserError(msg, fallback)
+    }
+
+    private fun networkError(e: IOException, fallback: String, slowMessage: String): Nothing {
+        if (e is SocketTimeoutException) error(slowMessage)
+        throw IllegalStateException(fallback)
     }
 
     private fun getJson(context: Context, path: String): JSONObject {
@@ -143,10 +151,14 @@ object MonetiseApi {
             .get()
             .header("Accept", "application/json")
             .build()
-        client.newCall(req).execute().use { res ->
-            val body = res.body?.string().orEmpty()
-            if (!res.isSuccessful) error(parseError(body, "Couldn't load (${res.code})"))
-            return JSONObject(body.ifBlank { "{}" })
+        return try {
+            client.newCall(req).execute().use { res ->
+                val body = res.body?.string().orEmpty()
+                if (!res.isSuccessful) error(parseError(body, "Couldn't load right now. Please try again."))
+                JSONObject(body.ifBlank { "{}" })
+            }
+        } catch (e: IOException) {
+            networkError(e, "Can't connect right now. Check your internet connection and try again.", "The server took too long to respond. Please try again.")
         }
     }
 
@@ -156,10 +168,14 @@ object MonetiseApi {
             .post(payload.toString().toRequestBody(jsonMediaType))
             .header("Accept", "application/json")
             .build()
-        client.newCall(req).execute().use { res ->
-            val body = res.body?.string().orEmpty()
-            if (!res.isSuccessful) error(parseError(body, "Request failed (${res.code})"))
-            return JSONObject(body.ifBlank { "{}" })
+        return try {
+            client.newCall(req).execute().use { res ->
+                val body = res.body?.string().orEmpty()
+                if (!res.isSuccessful) error(parseError(body, "That didn't work right now. Please try again."))
+                JSONObject(body.ifBlank { "{}" })
+            }
+        } catch (e: IOException) {
+            networkError(e, "Can't connect right now. Check your internet connection and try again.", "The server took too long to respond. Please try again.")
         }
     }
 

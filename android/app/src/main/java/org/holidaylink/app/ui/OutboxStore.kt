@@ -20,6 +20,7 @@ import org.holidaylink.app.net.Cloudinary
 import org.holidaylink.app.net.FirestoreChat
 import org.holidaylink.app.net.Imgbb
 import org.holidaylink.app.net.MediaCache
+import org.holidaylink.app.net.userMessage
 import org.json.JSONArray
 import org.json.JSONObject
 import java.io.File
@@ -168,7 +169,7 @@ object OutboxStore {
                     it.copy(
                         stage = OutgoingStage.FAILED,
                         error = if (offline) "Waiting for connection…"
-                        else (e as? ApiException)?.message ?: "Not sent — tap to retry",
+                        else e.userMessage("Not sent — tap to retry"),
                         autoRetry = offline
                     )
                 }

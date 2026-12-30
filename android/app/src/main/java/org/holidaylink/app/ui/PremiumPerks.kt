@@ -58,6 +58,7 @@ import org.holidaylink.app.net.MonetiseStore
 import org.holidaylink.app.net.PremiumPlan
 import org.holidaylink.app.net.UserLook
 import org.holidaylink.app.net.ugx
+import org.holidaylink.app.net.userMessage
 
 /** One premium look choice: [id] is what the server stores, "" means none. */
 data class LookOption(val id: String, val label: String)
@@ -209,7 +210,7 @@ fun PremiumStyleChooser(uid: String) {
         scope.launch {
             MonetiseStore.savePerks(context, uid, nextEffect, nextRing)
                 .onSuccess { message = "Style saved." }
-                .onFailure { error = it.message ?: "Couldn't save your style. Check your internet." }
+                .onFailure { error = it.userMessage("Couldn't save your style. Check your internet.") }
             saving = false
         }
     }
@@ -393,7 +394,7 @@ fun SupportForm(
                             notice = reply
                             onSent(reply)
                         }
-                        .onFailure { error = it.message ?: "Couldn't send your message. Check your internet and try again." }
+                        .onFailure { error = it.userMessage("Couldn't send your message. Check your internet and try again.") }
                     busy = false
                 }
             },
@@ -483,7 +484,7 @@ fun GiftPremiumDialog(
                     started.reference.isNotBlank() -> pendingRef = started.reference
                     else -> error = "Couldn't start the payment. Try again."
                 }
-            }.onFailure { error = it.message ?: "Couldn't start the payment. Check your internet." }
+            }.onFailure { error = it.userMessage("Couldn't start the payment. Check your internet.") }
         }
     }
 

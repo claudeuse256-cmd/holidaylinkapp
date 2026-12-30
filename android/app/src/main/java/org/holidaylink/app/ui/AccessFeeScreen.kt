@@ -53,6 +53,7 @@ import org.holidaylink.app.net.MonetiseApi
 import org.holidaylink.app.net.MonetiseStatus
 import org.holidaylink.app.net.MonetiseStore
 import org.holidaylink.app.net.ugx
+import org.holidaylink.app.net.userMessage
 
 private val GateGold = Color(0xFFFFC83D)
 private val GateInk = Color(0xFF1B1436)
@@ -103,7 +104,7 @@ fun AccessFeeScreen(
                     started.reference.isNotBlank() -> pendingRef = started.reference
                     else -> error = "Couldn't start the payment. Try again."
                 }
-            }.onFailure { error = it.message ?: "Couldn't start the payment. Check your internet." }
+            }.onFailure { error = it.userMessage("Couldn't start the payment. Check your internet.") }
         }
     }
 

@@ -1,6 +1,11 @@
 # HolidayLink 2.4.8
 
 ## What's new
+- Fixed raw server and network errors appearing in the app: failures now show a short friendly message and never a server address.
+- Premium, access fee and gift payments start and confirm more reliably, including card-free mobile money prompts and payment callbacks.
+- Fixed the Premium plan summary clipping or repeating the monthly rate; plans now show one compact price line.
+- Voice notes: the play button stays white until a voice note is opened, then switches to the app colour and stays marked as heard.
+- Tap any sticker in a chat to open its options, including Add to Favourites and Remove from Favourites. Custom picture stickers also show in Favourites.
 - Photo and video status editor now has a visible "@ Mention" button. Mentions stay hidden on the status itself and are delivered privately as a tappable card in the mentioned person's or group's chat.
 - New status reshare: tap Share on any status to reshare it to your status for 24 hours with a "Reshared from ..." label, send it in a chat, or share outside HolidayLink. Tap the label to open the original while it is still live.
 - Fixed cut-off controls in status: the reply bar, owner Seen-by pill, viewers sheet and share sheet now stay clear of the navigation bar and keyboard.

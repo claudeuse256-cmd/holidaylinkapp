@@ -70,6 +70,7 @@ import androidx.compose.ui.text.font.FontWeight
 import androidx.compose.ui.text.input.KeyboardType
 import androidx.compose.ui.text.style.TextAlign
 import androidx.compose.ui.text.style.TextDecoration
+import androidx.compose.ui.text.style.TextOverflow
 import androidx.compose.ui.unit.dp
 import androidx.compose.ui.unit.sp
 import kotlinx.coroutines.delay
@@ -81,6 +82,7 @@ import org.holidaylink.app.net.MonetiseApi
 import org.holidaylink.app.net.MonetiseStore
 import org.holidaylink.app.net.PremiumPlan
 import org.holidaylink.app.net.ugx
+import org.holidaylink.app.net.userMessage
 import java.text.SimpleDateFormat
 import java.util.Date
 import java.util.Locale
@@ -172,7 +174,7 @@ fun SubscriptionScreen(onBack: () -> Unit, initialPhone: String = "") {
                     started.reference.isNotBlank() -> pendingRef = started.reference
                     else -> error = "Couldn't start the payment. Try again."
                 }
-            }.onFailure { error = it.message ?: "Couldn't start the payment. Check your internet." }
+            }.onFailure { error = it.userMessage("Couldn't start the payment. Check your internet.") }
         }
     }
 
@@ -480,16 +482,21 @@ fun SubscriptionScreen(onBack: () -> Unit, initialPhone: String = "") {
                                             }
                                         }
                                         Spacer(Modifier.height(3.dp))
+                                        val summary = when {
+                                            shownPlan == null -> "Tap to see available plans"
+                                            shownPlan.lifetime -> ugx(shownPlan.price) + " · one-time"
+                                            else -> {
+                                                val monthly = planMonthly(shownPlan)
+                                                ugx(shownPlan.price) + planPeriodTiny(shownPlan) +
+                                                    if (monthly != null && monthly != shownPlan.price) " · ${ugx(monthly)}/mo" else ""
+                                            }
+                                        }
                                         Text(
-                                            when {
-                                                shownPlan == null -> "Tap to see available plans"
-                                                shownPlan.lifetime -> ugx(shownPlan.price) + " \u00b7 One time"
-                                                else -> ugx(shownPlan.price) + planPeriodShort(shownPlan) +
-                                                    (planMonthly(shownPlan)?.let { " \u00b7 ${ugx(it)}/month" } ?: "")
-                                            },
+                                            summary,
                                             color = scheme.onSurfaceVariant,
-                                            fontSize = 13.sp,
-                                            maxLines = 1
+                                            fontSize = 12.sp,
+                                            maxLines = 1,
+                                            overflow = TextOverflow.Ellipsis
                                         )
                                     }
                                     Spacer(Modifier.width(10.dp))
@@ -780,6 +787,21 @@ private fun planPeriodShort(plan: PremiumPlan): String = when {
     }
     plan.days == 7 -> "/week"
     plan.days > 0 -> "/${plan.days} days"
+    else -> ""
+}
+
+private fun planPeriodTiny(plan: PremiumPlan): String = when {
+    plan.lifetime -> ""
+    plan.days > 0 && plan.days % 365 == 0 -> {
+        val y = plan.days / 365
+        if (y == 1) "/yr" else "/${y}yr"
+    }
+    plan.days > 0 && plan.days % 30 == 0 -> {
+        val m = plan.days / 30
+        if (m == 1) "/mo" else "/${m}mo"
+    }
+    plan.days == 7 -> "/wk"
+    plan.days > 0 -> "/${plan.days}d"
     else -> ""
 }
 

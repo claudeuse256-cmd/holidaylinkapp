@@ -133,6 +133,7 @@ import org.holidaylink.app.net.Notifier
 import org.holidaylink.app.net.PrivacySettings
 import org.holidaylink.app.net.StatusAudience
 import org.holidaylink.app.net.StudyBuddy
+import org.holidaylink.app.net.userMessage
 import org.holidaylink.app.push.PushTokens
 import org.holidaylink.app.ui.theme.ChatDensity
 import org.holidaylink.app.ui.theme.ThemeMode
@@ -1773,7 +1774,7 @@ fun DataStorageScreen(onBack: () -> Unit) {
             }.onSuccess {
                 snackbar.showSnackbar("Settings backup saved. Chats and media are not included.")
             }.onFailure {
-                snackbar.showSnackbar("Backup failed: ${it.message ?: "unknown error"}")
+                snackbar.showSnackbar(it.userMessage("Couldn't save the backup. Try again."))
             }
         }
     }
@@ -1790,7 +1791,7 @@ fun DataStorageScreen(onBack: () -> Unit) {
             }.onSuccess {
                 snackbar.showSnackbar("Settings restored. App-lock security must be configured again if needed.")
             }.onFailure {
-                snackbar.showSnackbar("Restore failed: ${it.message ?: "invalid backup"}")
+                snackbar.showSnackbar(it.userMessage("Couldn't restore that backup. Check the file and try again."))
             }
         }
     }
@@ -1866,7 +1867,7 @@ fun DataStorageScreen(onBack: () -> Unit) {
                                 cloudBackupBusy = true
                                 runCatching { CloudSettingsBackup.startEmailVerification(context, backupEmail) }
                                     .onSuccess { backupEmailCodeSent = true; snackbar.showSnackbar("Verification code sent. Check your email.") }
-                                    .onFailure { snackbar.showSnackbar(it.message ?: "Could not send verification email.") }
+                                    .onFailure { snackbar.showSnackbar(it.userMessage("Could not send verification email. Check your internet and try again.")) }
                                 cloudBackupBusy = false
                             }
                         }, modifier = Modifier.fillMaxWidth().padding(horizontal = 20.dp, vertical = 6.dp)
@@ -1884,7 +1885,7 @@ fun DataStorageScreen(onBack: () -> Unit) {
                                     cloudBackupBusy = true
                                     runCatching { CloudSettingsBackup.verifyEmail(context, backupCode) }
                                         .onSuccess { email -> backupEmail = email; backupEmailVerified = true; backupEmailCodeSent = false; backupCode = ""; snackbar.showSnackbar("Recovery email verified.") }
-                                        .onFailure { snackbar.showSnackbar(it.message ?: "Code verification failed.") }
+                                        .onFailure { snackbar.showSnackbar(it.userMessage("That code didn't work. Check it and try again.")) }
                                     cloudBackupBusy = false
                                 }
                             }, modifier = Modifier.fillMaxWidth().padding(horizontal = 20.dp, vertical = 4.dp)
@@ -1907,7 +1908,7 @@ fun DataStorageScreen(onBack: () -> Unit) {
                             cloudBackupBusy = true
                             runCatching { CloudSettingsBackup.save(context, backupPassphrase.toCharArray()) }
                                 .onSuccess { snackbar.showSnackbar("Encrypted cloud settings backup saved.") }
-                                .onFailure { snackbar.showSnackbar(it.message ?: "Cloud backup failed.") }
+                                .onFailure { snackbar.showSnackbar(it.userMessage("Cloud backup failed. Check your internet and try again.")) }
                             cloudBackupBusy = false
                         }
                     }, modifier = Modifier.fillMaxWidth().padding(horizontal = 20.dp, vertical = 4.dp)
@@ -1919,7 +1920,7 @@ fun DataStorageScreen(onBack: () -> Unit) {
                             cloudBackupBusy = true
                             runCatching { CloudSettingsBackup.restore(context, backupPassphrase.toCharArray()) }
                                 .onSuccess { snackbar.showSnackbar("Cloud settings backup restored.") }
-                                .onFailure { snackbar.showSnackbar(it.message ?: "Cloud restore failed.") }
+                                .onFailure { snackbar.showSnackbar(it.userMessage("Cloud restore failed. Check your internet and try again.")) }
                             cloudBackupBusy = false
                         }
                     }, modifier = Modifier.fillMaxWidth().padding(horizontal = 20.dp, vertical = 4.dp)

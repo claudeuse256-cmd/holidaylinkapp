@@ -76,6 +76,7 @@ import org.holidaylink.app.net.FirebaseBackend
 import org.holidaylink.app.net.Imgbb
 import org.holidaylink.app.net.Me
 import org.holidaylink.app.net.MonetiseStore
+import org.holidaylink.app.net.userMessage
 import org.holidaylink.app.phone.Countries
 import org.holidaylink.app.phone.PhoneNumbers
 
@@ -237,8 +238,7 @@ fun MyProfileScreen(api: Api, onBack: () -> Unit, onOpenPremium: () -> Unit = {}
                             snackbar.showSnackbar("Animated profile photo updated.")
                         }.onFailure { err ->
                             snackbar.showSnackbar(
-                                err.message?.takeIf { it.length < 90 }
-                                    ?: "We couldn't update your photo. Check your internet."
+                                err.userMessage("We couldn't update your photo. Check your internet.")
                             )
                         }
                         saving = false

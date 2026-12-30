@@ -48,6 +48,7 @@ data class StickerDef(
     val title: String,
     val assetPath: String? = null,
     val resId: Int? = null,
+    val imageUrl: String? = null,
 )
 
 /** Pack-aware catalog for the bundled animated Telegram-style sticker packs. */
@@ -219,9 +220,13 @@ fun remoteStickerPacks(remote: StickerConfig?): List<StickerPackDef> =
 fun resolveSticker(context: Context, ref: String, remote: StickerConfig?): StickerDef? {
     if (ref.isBlank()) return null
     if (ref.startsWith("http", true)) {
-        val pack = remote?.packs?.firstOrNull { p -> p.stickers.any { it.url == ref } } ?: return null
-        val s = pack.stickers.firstOrNull { it.url == ref } ?: return null
-        return StickerDef(ref = s.url, title = s.title.ifBlank { pack.title })
+        val pack = remote?.packs?.firstOrNull { p -> p.stickers.any { it.url == ref } }
+        if (pack != null) {
+            val s = pack.stickers.firstOrNull { it.url == ref } ?: return null
+            return StickerDef(ref = s.url, title = s.title.ifBlank { pack.title })
+        }
+        val isLottie = ref.contains("/monetise/stickers/file/") || ref.substringBefore('?').endsWith(".json", true)
+        return StickerDef(ref = ref, title = "Sticker", imageUrl = if (isLottie) null else ref)
     }
     val bundled = StickerCatalog.find(context, ref)
     if (bundled != null) return bundled
@@ -240,6 +245,7 @@ fun StickerItem(
     url: String? = null,
     resId: Int? = null,
     assetPath: String? = null,
+    imageUrl: String? = null,
     locked: Boolean = false,
     favourite: Boolean = false,
     onPick: (String) -> Unit,
@@ -257,13 +263,21 @@ fun StickerItem(
             ),
         contentAlignment = Alignment.Center
     ) {
-        AnimatedSticker(
-            url = if (assetPath == null) (url ?: sendRef) else null,
-            assetPath = assetPath ?: stickerAssetPath(sendRef),
-            resId = resId,
-            size = 68.dp,
-            modifier = if (locked) Modifier.alpha(0.4f) else Modifier
-        )
+        if (imageUrl != null) {
+            RemoteImage(
+                url = imageUrl,
+                modifier = Modifier.size(68.dp).then(if (locked) Modifier.alpha(0.4f) else Modifier),
+                preserveAspect = true
+            )
+        } else {
+            AnimatedSticker(
+                url = if (assetPath == null) (url ?: sendRef) else null,
+                assetPath = assetPath ?: stickerAssetPath(sendRef),
+                resId = resId,
+                size = 68.dp,
+                modifier = if (locked) Modifier.alpha(0.4f) else Modifier
+            )
+        }
         if (locked) {
             Box(
                 Modifier

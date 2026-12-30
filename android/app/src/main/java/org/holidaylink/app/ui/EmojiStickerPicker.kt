@@ -291,6 +291,7 @@ fun EmojiStickerSheet(
                                         ref = sticker.ref,
                                         resId = sticker.resId,
                                         assetPath = sticker.assetPath,
+                                        imageUrl = sticker.imageUrl,
                                         locked = locked,
                                         favourite = true,
                                         onPick = onSticker,

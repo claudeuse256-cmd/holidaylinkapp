@@ -52,6 +52,7 @@ import org.holidaylink.app.net.Api
 import org.holidaylink.app.net.ApiException
 import org.holidaylink.app.net.FirebaseBackend
 import org.holidaylink.app.net.StudyBuddy
+import org.holidaylink.app.net.userMessage
 
 /**
  * HolidayLink AI chat (Study Buddy, same brain as the website).
@@ -137,7 +138,7 @@ private fun AiThread(
                     }
                 }
             } catch (e: Exception) {
-                error = (e as? ApiException)?.message ?: "HolidayLink AI is unavailable right now."
+                error = e.userMessage("HolidayLink AI is unavailable right now.")
             } finally {
                 sending = false
             }
