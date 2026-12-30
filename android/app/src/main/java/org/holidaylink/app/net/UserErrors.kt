@@ -11,7 +11,6 @@ private val TECHNICAL_DETAIL = Regex(
         "connection reset|connect timed out|read timed out|socket|ssl|handshake|hostname|" +
         "java\\.|okhttp|econnrefused|enotfound|network is unreachable|network error|" +
         "\\bHTTP\\s*\\d{3}\\b|status code \\d{3}"
-    )
 )
 
 /** Strips anything that looks like a URL, hostname or raw network detail from an error shown to a user. */
