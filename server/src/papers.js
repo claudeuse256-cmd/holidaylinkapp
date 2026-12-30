@@ -206,7 +206,20 @@ export function mountPapers(app, { db, guard }) {
       if (!verified.ok) {
         const diag = webhookDiagnostics(req);
         console.error('[papers/webhook] invalid signature', diag);
-        return res.status(401).json({ error: 'INVALID_SIGNATURE', diag });
+        return res.status(401).json({
+          error: 'INVALID_SIGNATURE',
+          secretKind: diag.secretKind,
+          secretLen: diag.secretLen,
+          secretQuoted: diag.secretQuoted,
+          secretWhitespace: diag.secretHadWhitespace,
+          rawLen: diag.rawLen,
+          rawHasSig: diag.rawHasSignatureField,
+          bodySig: diag.bodyHasSignature,
+          sigFormat: diag.sigFormat,
+          sigLen: diag.sigLengths.join(','),
+          variants: diag.variantsTried,
+          diag,
+        });
       }
       const raw = JSON.stringify(req.body || {});
       const b = req.body || {};

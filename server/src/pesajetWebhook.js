@@ -45,8 +45,10 @@ function secretVariants() {
       else add('with-whsec-prefix', `whsec_${base}`);
     }
   }
-  const apiKey = (readSecret('PESAJET_API_KEY') || readSecret('PESAJET_SECRET_KEY')).trim();
-  if (apiKey) add('api-key-fallback', apiKey);
+  for (const name of ['PESAJET_API_KEY', 'PESAJET_SECRET_KEY', 'PESAJET_API_SECRET', 'PESAJET_SECRET']) {
+    const v = readSecret(name).trim();
+    if (v) add('provider-secret-fallback', v);
+  }
   return out;
 }
 
@@ -81,8 +83,8 @@ export function verifyPesajetWebhook(req, bodyOverride) {
   push(raw);
   push(raw.trim());
   if (raw) {
-    push(raw.replace(/,\s*"signature"\s*:\s*"(?:[^"\\]|\\.)*"/g, '')
-      .replace(/"signature"\s*:\s*"(?:[^"\\]|\\.)*"\s*,\s*/g, ''));
+    push(raw.replace(/,\s*"signature"\s*:\s*(?:"(?:[^"\\]|\\.)*"|null|true|false|-?\d+(?:\.\d+)?)/g, '')
+      .replace(/"signature"\s*:\s*(?:"(?:[^"\\]|\\.)*"|null|true|false|-?\d+(?:\.\d+)?)\s*,\s*/g, ''));
   }
   push(JSON.stringify(clean));
   for (const variant of variants) {

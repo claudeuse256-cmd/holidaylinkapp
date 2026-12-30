@@ -462,7 +462,20 @@ export function mountMonetise(app, { db, guard, admin, normalizePhone }) {
       if (!verified.ok) {
         const diag = webhookDiagnostics(req);
         console.error('[monetise/webhook] invalid signature', diag);
-        return res.status(401).json({ error: 'INVALID_SIGNATURE', diag });
+        return res.status(401).json({
+          error: 'INVALID_SIGNATURE',
+          secretKind: diag.secretKind,
+          secretLen: diag.secretLen,
+          secretQuoted: diag.secretQuoted,
+          secretWhitespace: diag.secretHadWhitespace,
+          rawLen: diag.rawLen,
+          rawHasSig: diag.rawHasSignatureField,
+          bodySig: diag.bodyHasSignature,
+          sigFormat: diag.sigFormat,
+          sigLen: diag.sigLengths.join(','),
+          variants: diag.variantsTried,
+          diag,
+        });
       }
       if (verified.matched && verified.matched !== 'as-set') {
         console.warn('[monetise/webhook] signature matched via fallback', verified.matched);
