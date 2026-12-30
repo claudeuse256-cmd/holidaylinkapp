@@ -7,6 +7,7 @@
 // No secrets are hardcoded. Set the PESAJET_* variables in Render (see render.yaml).
 
 import crypto from 'node:crypto';
+import { verifyPesajetWebhook, webhookDiagnostics } from './pesajetWebhook.js';
 
 const DEFAULT_BASE = 'https://payments.pesajet.com/api/v1';
 const DEFAULT_CHECKOUT = 'https://pay.pesajet.com';
@@ -177,15 +178,6 @@ export function mountPapers(app, { db, guard }) {
     }
   });
 
-  function signatureOk(req, raw) {
-    const secret = String(process.env.PESAJET_WEBHOOK_SECRET || '').trim();
-    if (!secret) return true; // no secret configured; provider is expected to be called only by PesaJet
-    const got = String(req.headers['x-pesajet-signature'] || req.headers['x-signature'] || '');
-    const expect = crypto.createHmac('sha256', secret).update(raw).digest('hex');
-    const expect2 = `sha256=${expect}`;
-    return got === expect || got === expect2;
-  }
-
   /** Grant access from a confirmed payment. Called by webhook and manual verify. */
   async function grant(data) {
     const reference = String(data.reference || data.external_reference || data.txn_id || '').trim();
@@ -210,8 +202,13 @@ export function mountPapers(app, { db, guard }) {
 
   app.post('/papers/payment/webhook', async (req, res) => {
     try {
+      const verified = verifyPesajetWebhook(req);
+      if (!verified.ok) {
+        const diag = webhookDiagnostics(req);
+        console.error('[papers/webhook] invalid signature', diag);
+        return res.status(401).json({ error: 'INVALID_SIGNATURE', diag });
+      }
       const raw = JSON.stringify(req.body || {});
-      if (!signatureOk(req, raw)) return res.status(401).json({ error: 'INVALID_SIGNATURE' });
       const b = req.body || {};
       const status = String(b.status || b.payment_status || b.state || '').toLowerCase();
       const paid = ['success', 'successful', 'paid', 'completed', 'complete'].includes(status);

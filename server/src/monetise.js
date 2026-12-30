@@ -20,6 +20,7 @@
 
 import crypto from 'node:crypto';
 import { BUNDLED_PACKS } from './stickerManifest.js';
+import { verifyPesajetWebhook, webhookDiagnostics } from './pesajetWebhook.js';
 
 const PAID_STATUSES = ['success', 'successful', 'paid', 'completed', 'complete'];
 const FAILED_STATUSES = ['failed', 'cancelled', 'canceled', 'expired', 'declined'];
@@ -99,55 +100,6 @@ export function mountMonetise(app, { db, guard, admin, normalizePhone }) {
 
   function extractReference(data) {
     return String(data?.reference || data?.id || data?.txn_id || data?.transaction_id || data?.data?.id || data?.data?.reference || '').trim();
-  }
-
-  function signatureCandidates(req, body) {
-    const values = [];
-    for (const h of ['x-webhook-signature', 'x-pesajet-signature', 'x-signature']) {
-      const v = req.headers[h];
-      if (Array.isArray(v)) values.push(...v);
-      else if (v) values.push(String(v));
-    }
-    if (body && typeof body.signature === 'string') values.push(body.signature);
-    const out = [];
-    for (const raw of values) {
-      for (const part of String(raw).split(',')) {
-        const trimmed = part.trim();
-        if (!trimmed) continue;
-        out.push(trimmed);
-        const eq = trimmed.indexOf('=');
-        if (eq > 0) out.push(trimmed.slice(eq + 1).trim());
-      }
-    }
-    return [...new Set(out.filter(Boolean))];
-  }
-
-  function signatureOk(req) {
-    const secret = String(process.env.PESAJET_WEBHOOK_SECRET || '').trim();
-    if (!secret) return true; // no secret configured; rely on provider-only use and polling
-    const b = req.body && typeof req.body === 'object' ? req.body : {};
-    const candidates = signatureCandidates(req, b);
-    if (!candidates.length) return false;
-    const raw = typeof req.rawBody === 'string' ? req.rawBody : '';
-    const { signature: _sig, ...clean } = b;
-    const payloads = [];
-    if (raw) payloads.push(raw);
-    const reserialised = JSON.stringify(clean);
-    if (!payloads.includes(reserialised)) payloads.push(reserialised);
-    for (const payload of payloads) {
-      const mac = crypto.createHmac('sha256', secret).update(payload);
-      const expected = [mac.digest('hex')];
-      const mac2 = crypto.createHmac('sha256', secret).update(payload);
-      expected.push(mac2.digest('base64'));
-      for (const expect of expected) {
-        for (const got of candidates) {
-          const a = Buffer.from(expect);
-          const c = Buffer.from(got);
-          if (a.length === c.length && crypto.timingSafeEqual(a, c)) return true;
-        }
-      }
-    }
-    return false;
   }
 
   // ---------------------------------------------------------------- config
@@ -506,15 +458,14 @@ export function mountMonetise(app, { db, guard, admin, normalizePhone }) {
 
   app.post('/monetise/pay/webhook', async (req, res) => {
     try {
-      if (!signatureOk(req)) {
-        const sigHeaders = Object.keys(req.headers).filter((h) => h.includes('signature') || h.includes('webhook'));
-        console.error('[monetise/webhook] invalid signature', {
-          sigHeaders,
-          hasRawBody: typeof req.rawBody === 'string' && req.rawBody.length > 0,
-          rawLen: typeof req.rawBody === 'string' ? req.rawBody.length : 0,
-          event: String(req.body?.event || ''),
-        });
-        return res.status(401).json({ error: 'INVALID_SIGNATURE' });
+      const verified = verifyPesajetWebhook(req);
+      if (!verified.ok) {
+        const diag = webhookDiagnostics(req);
+        console.error('[monetise/webhook] invalid signature', diag);
+        return res.status(401).json({ error: 'INVALID_SIGNATURE', diag });
+      }
+      if (verified.matched && verified.matched !== 'as-set') {
+        console.warn('[monetise/webhook] signature matched via fallback', verified.matched);
       }
       const b = req.body || {};
       const tx = b.data && typeof b.data === 'object' ? b.data : b;
